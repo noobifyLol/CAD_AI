@@ -1895,25 +1895,43 @@ function proceduralGearBody() {
         var toothModule = 2 * pitchR / teeth;
         var tipR = pitchR + toothModule;
         var rootR = max(toothModule * 0.5, pitchR - 1.25 * toothModule);
-        var frac = 0.38;
+        // Involute flanks, 20 degree pressure angle. At radius r the tooth's half angle is
+        // PI / (2 * teeth) + inv(20 deg) - inv(a), with cos(a) = baseR / r and inv(a) = tan(a) - a.
+        var baseR = pitchR * cos(20 * degree);
+        var invPitch = tan(20 * degree) - 20 * PI / 180;
+        var startR = max(baseR, rootR);
+        var steps = 5;
+        var flank = [];
+        for (var s = 0; s <= steps; s += 1)
+        {
+            var r = startR + (tipR - startR) * s / steps;
+            var a = acos(min(1, baseR / r));
+            flank = append(flank, [r, max(0.004, PI / (2 * teeth) + invPitch - (tan(a) - a / radian))]);
+        }
+        // Below the base circle there is no involute: the flank runs straight in to the root.
+        if (rootR < baseR)
+        {
+            flank = concatenateArrays([[[rootR, flank[0][1]]], flank]);
+        }
 
         var sketch1 = newSketchOnPlane(context, id + "sketch1", { "sketchPlane" : skPlane });
 
-        // Simplified trapezoidal tooth profile: 4 outline points per tooth,
-        // consecutive points connect flank-to-root-land around the full circle.
+        // One closed outline: up the left flank and down the right flank of every tooth.
         var outline = [];
+        var last = size(flank) - 1;
         for (var i = 0; i < teeth; i += 1)
         {
-            var ta = 2 * PI / teeth;
-            var center = i * ta;
-            var aGapEnd = center - ta * frac;
-            var aTipLeft = center - ta * frac * 0.5;
-            var aTipRight = center + ta * frac * 0.5;
-            var aFlankRight = center + ta * frac;
-            outline = append(outline, vector(cos(aGapEnd * radian) * rootR, sin(aGapEnd * radian) * rootR));
-            outline = append(outline, vector(cos(aTipLeft * radian) * tipR, sin(aTipLeft * radian) * tipR));
-            outline = append(outline, vector(cos(aTipRight * radian) * tipR, sin(aTipRight * radian) * tipR));
-            outline = append(outline, vector(cos(aFlankRight * radian) * rootR, sin(aFlankRight * radian) * rootR));
+            var center = i * 2 * PI / teeth;
+            for (var k = 0; k <= last; k += 1)
+            {
+                var left = (center - flank[k][1]) * radian;
+                outline = append(outline, vector(cos(left) * flank[k][0], sin(left) * flank[k][0]));
+            }
+            for (var m = last; m >= 0; m -= 1)
+            {
+                var right = (center + flank[m][1]) * radian;
+                outline = append(outline, vector(cos(right) * flank[m][0], sin(right) * flank[m][0]));
+            }
         }
         var pointCount = size(outline);
         for (var j = 0; j < pointCount; j += 1)
@@ -3312,6 +3330,35 @@ function stripLengthUnitsInsideVectors(code, record = () => {}) {
   return last ? out + code.slice(last) : code;
 }
 
+// FeatureScript joins arrays only with concatenateArrays([a, b]). Models write list + [item],
+// list += [item], or concatenateArrays(a, b), and a TV request lost three attempts to it.
+export function fixArrayJoins(code) {
+  let text = String(code || "");
+  const join = /\b([A-Za-z_]\w*)\s*(?:=\s*\1\s*\+|\+=)\s*\[/g;
+  let match;
+  while ((match = join.exec(text))) {
+    const open = match.index + match[0].length - 1;
+    let depth = 0;
+    let close = -1;
+    for (let i = open; i < text.length; i += 1) {
+      if (text[i] === '"') { i = text.indexOf('"', i + 1); if (i < 0) break; continue; }
+      if (text[i] === "[") depth += 1;
+      else if (text[i] === "]" && --depth === 0) { close = i; break; }
+    }
+    if (close < 0 || !/^\s*;/.test(text.slice(close + 1))) continue;
+    text = `${text.slice(0, match.index)}${match[1]} = concatenateArrays([${match[1]}, ${text.slice(open, close + 1)}])${text.slice(close + 1)}`;
+  }
+  const call = /\bconcatenateArrays\s*\(/g;
+  while ((match = call.exec(text))) {
+    const open = match.index + match[0].length - 1;
+    const close = matchingParen(text, open);
+    if (close < 0) break;
+    const args = text.slice(open + 1, close);
+    if (splitTopLevelArgs(args).length > 1) text = `${text.slice(0, open + 1)}[${args.trim()}]${text.slice(close)}`;
+  }
+  return text;
+}
+
 // FeatureScript has no ++ or -- operators: i++ / ++i / i-- / --i become i += 1 / i -= 1.
 function fixIncrementOperators(code) {
   return mapCodeOutsideCommentsAndStrings(code, part => part
@@ -3347,6 +3394,13 @@ function sanitizeFeatureScript(rawCode, opts = {}) {
   }
 
   // ========= Fatal catchers: loop/operator/array fixes =========
+
+  // list + [item] and concatenateArrays(a, b)
+  {
+    const before = code;
+    code = fixArrayJoins(code);
+    if (code !== before) record("array_join_fixed", before, code);
+  }
 
   // Operator fixes: i++ / i-- (avoid FeatureScript parse errors)
   {
@@ -4026,6 +4080,12 @@ function buildThinkingTrace(prompt, d, meta = {}) {
       ? "Hybrid operation compiler — compile-safe deterministic assembly"
       : meta.generationMode === "template"
         ? "Template output (CI/test override — template_only env)"
+      : /^(curated_example|guaranteed_curated_example)/.test(meta.generationMode || "")
+        ? "Hand-checked example from the library (not written by the AI for this request)"
+      : meta.generationMode === "benchcad_part" || meta.generationMode === "dataset_library"
+        ? "Real part from the dataset (not written by the AI for this request)"
+      : meta.generationMode === "gear_generator"
+        ? "Built-in gear generator (not written by the AI for this request)"
         : "AI-authored parametric feature";
   lines.push(`Generation mode: ${generationLabel}`);
 
@@ -6331,10 +6391,12 @@ async function editFeatureScript(prompt, history, requestId) {
 async function firstCandidateThatBuilds(codes) {
   for (const code of [...new Set(codes.filter(Boolean))]) {
     const build = await localBuildFeatureScript(code);
-    if (build.ok !== true) continue;
+    if (build.ok !== true && !build.unsupported) continue;
     let sim = null;
     try { sim = await simulateFeatureScript(code, { render: false }); } catch { sim = null; }
     if (sim?.available && sim.errors?.length && !sim.gaps?.length) continue;
+    // FS-Lite could not judge it (a function it lacks): only a clean simulator build counts.
+    if (build.ok !== true && !(sim?.available && sim.builds && !sim.gaps?.length)) continue;
     return { code, bodies: build.metrics?.bodies || 0 };
   }
   return null;
@@ -7013,6 +7075,8 @@ function designIssueFeedback(prompt, strict, brief = "") {
   const issues = [...(build.notes || [])];
   const sizeIssue = sizeMismatchFeedback(brief, build);
   if (sizeIssue) issues.push(sizeIssue);
+  const slantIssue = missingSlantFeedback(prompt, build);
+  if (slantIssue) issues.unshift(slantIssue);
   const box = build.metrics?.bbox_mm;
   if (CONTAINER_WORDS.test(prompt) && Array.isArray(box) && box.length === 6 && build.metrics.volume_mm3 > 0) {
     const boxVolume = Math.max(1e-9, (box[3] - box[0]) * (box[4] - box[1]) * (box[5] - box[2]));
@@ -7040,11 +7104,13 @@ function designIssueFeedback(prompt, strict, brief = "") {
   }
   // The usual cause with the part kit: a center height passed where kitBox/kitCylinder expect
   // the BOTTOM z (a TV's bezel and screen ended up inside its body, the port hole below it).
+  // It goes after the problems: the start of this text is also what the user is shown.
+  const shown = issues.slice(0, 3);
   if (/\bkit(Box|Cylinder)\s*\(/.test(strict.code || "") && issues.some(issue => /lies completely inside|removed no material/.test(issue))) {
-    issues.unshift("In kitBox and kitCylinder the 6th argument is the BOTTOM z, not the center: the piece spans bottomZ to bottomZ + its height. "
+    shown.push("In kitBox and kitCylinder the 6th argument is the BOTTOM z, not the center: the piece spans bottomZ to bottomZ + its height. "
       + "Recompute every bottomZ from the bottom of the piece it attaches to (no \"centerZ\" values), and make each cutter start inside the body and end outside it.");
-  }
-  return issues.length ? `The part built, but it is not right yet. ${issues.slice(0, 4).join(" ")} Keep everything else the same.` : null;
+  } else if (issues[3]) shown.push(issues[3]);
+  return shown.length ? `The part built, but it is not right yet. ${shown.join(" ")} Keep everything else the same.` : null;
 }
 
 /** The candidate with one final UNION of every solid it made, when that leaves fewer pieces. */
@@ -7076,10 +7142,34 @@ async function tryDropFragments(strict) {
   return cleaned;
 }
 
+// The prompt asks for something sloped, but every face of the built part is square to the axes
+// (a birdhouse "with a sloped roof" got a flat plate). Needs the test build's slanted_faces
+// count; an older checker that does not report it is not held against the part.
+export function missingSlantFeedback(prompt, build) {
+  const slanted = build?.metrics?.slanted_faces;
+  if (typeof slanted !== "number" || slanted > 0) return null;
+  const asked = String(prompt || "").replace(/\bright[- ]angled?\b/gi, " ").match(/\b(slop(?:ed|ing)|slanted|tilted|inclined|angled|gabled?|pitched)\b(?:\s+\w+)?/i);
+  return asked
+    ? `The request asks for "${asked[0]}", but nothing in the part is slanted: every face is square to the axes. Build that piece from a sketched `
+      + "profile with a slanted line (extrude a triangle or a tilted rectangle), or with kitRod between two points at different heights."
+    : null;
+}
+
+// "a table and a chair" is two objects; "a wheel with a hub and an axle hole" is one object and
+// its features. The "and a ..." wording only counts when nothing before it ("with", "having",
+// "that has", ...) started a list of features; otherwise almost every prompt skipped this check.
+export function namesSeveralParts(prompt) {
+  const text = String(prompt || "");
+  if (/\b(sets?|pairs?|kits?|assembl(y|ies)|parts|pieces|bodies|separate|mechs?|humanoid|android)\b/i.test(text)) return true;
+  if (/\b(two|three|four|five|six|\d+) (gears|wheels|blocks|cubes|plates)\b/i.test(text)) return true;
+  const and = text.match(/\band (a|an|two|three|four|its)\b/i);
+  return Boolean(and) && !/\b(with|having|has|have|including|includes|featuring|containing|on|under|through)\b/i.test(text.slice(0, and.index));
+}
+
 function looseBodiesFeedback(prompt, strict) {
   const bodies = strict.localBuild?.metrics?.bodies;
   if (!bodies || bodies <= 1) return null;
-  if (/\b(sets?|pairs?|kits?|assembl(y|ies)|parts|pieces|bodies|separate|mechs?|humanoid|android)\b|\band (a|an|two|three|four|its)\b|\b(two|three|four|five|six|\d+) (gears|wheels|blocks|cubes|plates)\b/i.test(prompt)) return null;
+  if (namesSeveralParts(prompt)) return null;
   return `The test build made ${bodies} separate solid bodies, but a "${String(prompt).slice(0, 80)}" is one object. `
     + "Pieces that should be attached are floating apart or were never merged: make each attached piece overlap the main body "
     + "(e.g. a handle's ends sink into the wall, a base touches the upright), then merge everything with one opBoolean UNION whose "
@@ -7174,10 +7264,10 @@ function describeBuildChecks(strict) {
 async function rescueByBuild(strict) {
   if (!strict.code || !/defineFeature\s*\(/.test(strict.code)) return null;
   const localBuild = await localBuildFeatureScript(strict.code);
-  if (localBuild.ok !== true) return null;
+  if (localBuild.ok !== true && !localBuild.unsupported) return null;
   let sim = null;
   try { sim = await simulateFeatureScript(strict.code); } catch { sim = null; }
-  if (!sim?.available || !sim.builds) return null;
+  if (!sim?.available || !sim.builds || (localBuild.ok !== true && sim.gaps?.length)) return null;
   const overridden = [...strict.fatalIssues, ...strict.blockingIssues].map(issue => issue.message);
   console.log(`[AI] Rules flagged ${overridden.length} issue(s) but both test builds succeeded; accepting. First: ${String(overridden[0] || "").slice(0, 120)}`);
   return {
@@ -7762,8 +7852,23 @@ async function generateSimplifiedCandidate(prompt, dims, learningContext, retrie
   return parseFeatureScriptJson(raw, dims);
 }
 
+// Gear sizes the prompt states outright, in inches. They win over the AI's reading, which fills
+// in a default 1 inch radius: "module 2, 24 teeth" came out 55 mm across instead of 52.
+export function gearSizesFromPrompt(prompt, dims = {}) {
+  const text = String(prompt || "");
+  const stated = promptDimsFallback(text) || {};
+  const sizes = {};
+  for (const key of ["numTeeth", "holeRadiusInches", "depthInches"]) if (stated[key] > 0) sizes[key] = stated[key];
+  const teeth = sizes.numTeeth || dims.numTeeth;
+  const module = text.match(/\bmodule\s*(?:of|=|:)?\s*(\d+(?:\.\d+)?)/i) || text.match(/\b(\d+(?:\.\d+)?)\s*(?:mm\s*)?module\b/i);
+  const pitch = text.match(/\b(\d+(?:\.\d+)?)\s*(?:dp|diametral pitch)\b/i);
+  if (module && teeth > 0) sizes.pitchRadius = Number(module[1]) * teeth / 2 / 25.4;
+  else if (pitch && teeth > 0) sizes.pitchRadius = teeth / Number(pitch[1]) / 2;
+  return sizes;
+}
+
 function buildGearTemplateResult(prompt, dims, learningContext, retrieval, warnings = []) {
-  const code = buildFeatureScript({ ...dims, shape: "GEAR_SPUR", keyway: dims.keyway ?? /\bkey ?ways?\b|\bkeyed\b/i.test(prompt) });
+  const code = buildFeatureScript({ ...dims, ...gearSizesFromPrompt(prompt, dims), shape: "GEAR_SPUR", keyway: dims.keyway ?? /\bkey ?ways?\b|\bkeyed\b/i.test(prompt) });
   const orchestration = {
     status: "completed",
     completionLevel: "simplified",
@@ -7972,6 +8077,26 @@ export async function generateFeatureScript(prompt, options = {}) {
         }
         if (repairedCandidate.repaired) {
           warnings.push("Automatic repair was applied after local FeatureScript validation.");
+        }
+        // A repair makes the code build; it says nothing about the shape. Repaired parts get the
+        // same checks as the AI's own attempts (an L bracket came back as two loose bars with no
+        // holes, labelled clean and full).
+        const repairedCaution = recoveryCaution(repairedCandidate.strict);
+        if (repairedCaution) {
+          generationModeLabel = "gtf_repaired";
+          completionLevel = "repaired";
+          warnings.push(repairedCaution);
+          const curated = strongCuratedExample(prompt, dims);
+          if (curated) {
+            selectedCode = curated.code;
+            selectedFeatureName = curated.example.id.replace(/[^a-zA-Z0-9_]/g, "");
+            selectedFeatureLabel = curated.example.title;
+            generationModeLabel = "curated_example_over_flawed_ai";
+            completionLevel = "full";
+            fallbackUsed = `curated_example:${curated.example.id}`;
+            warnings = [`The AI's attempts kept a design problem, so the hand-checked "${curated.example.title}" example was returned${curated.sizes ? ` with your sizes applied (${curated.sizes})` : ""}. Generate again for a new AI design.`];
+            repairSummary = { repaired: false, explanation: [], localIssues: [], fatalIssues: [], strict: validateFeatureScriptStrict(curated.code) };
+          }
         }
       }
     }

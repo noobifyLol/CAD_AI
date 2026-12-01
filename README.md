@@ -4,7 +4,7 @@ Describe a part in plain English and get an Onshape custom feature that actually
 
 ![Eight parts built in Onshape from CAD AI features: a spur gear with a keyway, a bolt circle flange, a spoked wheel, a mug, a knurled knob, a hex bolt, a bottle and a pen](docs/images/onshape_parts.jpg)
 
-*All eight built in a real Onshape Part Studio, each as one clean solid. The flange was written by the AI from a prompt, the keyed gear came from the built-in gear builder, and the rest are features from the example library.*
+*All eight built in a real Onshape Part Studio, each as one clean solid. Pictured in November 2026. The flange is the AI's adaptation of a library example, the keyed gear came from the gear builder of that time (straight-sided teeth; it has been replaced by a real involute one), and the rest are features from the example library.*
 
 🌐 [Live site](https://cad-ai-0o9s.onrender.com) · 📘 [Plain-language guide to the whole project](docs/GUIDE.md) · 📄 [FeatureScript submission packet (PDF)](CAD_AI_FeatureScript_Submission.pdf)
 
@@ -56,8 +56,9 @@ How well the offline checks match real Onshape (a snapshot from November 2026; t
 
 | Check | Result |
 | --- | --- |
-| FS-Lite test build vs real Onshape, calibration parts | 17 / 17 agree |
-| Both offline checks vs real Onshape, 6 AI-generated parts (Nov 2026) | 6 / 6 agree on builds, fails and number of pieces |
+| FS-Lite test build vs real Onshape, calibration parts (measured earlier in the project, not repeated since) | 17 / 17 agree |
+| FS-Lite vs real Onshape, 6 parts from the live site (Nov 2026) | 5 / 6 agree. It rejected a bracket Onshape builds, because it lacked one function (fixed since) |
+| Simulator vs real Onshape, the same 6 parts | 5 / 6 agree. It could not finish a mug that hollows a whole body |
 | Parts in the picture above, built in a real Onshape Part Studio | 8 / 8 build as one part |
 | Simulator suite: every library example and generator output, each parameter at its min and max | 60 / 60 build |
 | Known Onshape mistakes the simulator must reject | 20 / 20 rejected |
@@ -68,8 +69,8 @@ A spot check on the live site found these problems, and each one led to a fix or
 | --- | --- | --- |
 | Flange with bolt holes and a raised hub | A plain disc | Holes drawn in the outline sketch now stay open; a hub buried inside the plate is flagged |
 | 6-spoke wheel | 9 loose pieces | Merges that named a cut instead of the cut part are repaired (9 pieces down to 2); loose pieces go back to the AI |
-| L bracket with 4 holes | No holes | An auto-repair rule that broke the AI's correct unit math is fixed |
-| Spur gear with a keyway | No keyway | The gear backup now cuts a keyway when the prompt asks for one |
+| L bracket with 4 holes | No holes | An auto-repair rule that undid another rule's unit fix is corrected |
+| Spur gear with a keyway | No keyway, and 55 mm across instead of 52 | The gear builder cuts a keyway, follows the stated module and has real involute teeth |
 | Coffee mug | Sealed shut, handle hidden inside | Sealed containers are flagged and sent back to the AI |
 | Phone stand | Error, no part | Code that's known not to build is never returned |
 | TV with an Ethernet cable | A plain slab: bezel and screen buried, port hole below the TV | Buried pieces are flagged, the AI is told the part kit takes the bottom height and not the center, and a hand-checked [TV example](data/fs_examples/tv_with_stand.fs) was added |

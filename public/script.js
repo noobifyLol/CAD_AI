@@ -579,7 +579,8 @@ async function generate() {
     const simplified = data.completionLevel === 'simplified' || data.generationMode === 'multi_key_simplified' || data.generationMode === 'gear_template_fallback';
     const repaired = data.completionLevel === 'repaired' || data.generationMode === 'multi_key_repaired';
     const partial = data.completionLevel === 'partial';
-    const caution = (data.warnings || []).find(w => w.startsWith('Check this part'));
+    // Problems with the part, and parts that are not the AI's own design, are said up front.
+    const caution = (data.warnings || []).find(w => /^(Check this part|The AI's attempts kept|AI generation was unavailable)/.test(w));
     const statusMessage = data.generationMode === 'edit_applied'
       ? `Updated "${data.featureLabel}": ${prompt} - ${databaseStatusText(data.database)}`
       : data.generationMode === 'edit_not_applied'

@@ -119,6 +119,22 @@ def _buried_pieces(tools):
     return found[:3]
 
 
+# qEdgeTopologyFilter (the usual way to pick a solid's edges for opFillet/opChamfer). Onshape's
+# EdgeTopology values; every edge of a solid is TWO_SIDED (it lies between two faces).
+_std.ENUMS.setdefault("EdgeTopology", ["WIRE", "ONE_SIDED", "TWO_SIDED", "LAMINAR"])
+
+
+def _edge_topology_filter(query, topology):
+    wanted = _std.enum_name(topology, "EdgeTopology", "qEdgeTopologyFilter", "edgeTopologyType")
+
+    def keep(_ctx, entity):
+        if entity.kind != "EDGE" or entity.body is None:
+            return False
+        return wanted == ("TWO_SIDED" if entity.body.kind == "solid" else "WIRE")
+
+    return _std.QFilter(_std.need_query(query, "qEdgeTopologyFilter", "queryToFilter"), keep)
+
+
 _original_register = _std.StdLib._register
 
 
@@ -144,6 +160,7 @@ def _register_with_extras(self):
         sk.entities.append((name, [edge], bool(m.get("construction", False))))
 
     self.b["skFitSpline"] = _std.Builtin("skFitSpline", sk_fit_spline)
+    self.b["qEdgeTopologyFilter"] = _std.Builtin("qEdgeTopologyFilter", _edge_topology_filter)
 
     original_shell = self.b["opShell"]
 
@@ -237,6 +254,39 @@ def count_cylinder_faces(result):
     return count
 
 
+def count_slanted_faces(result):
+    """Faces that are not square to the axes: tilted planes, cones, tilted cylinders, free-form.
+    Lets the site check that a "sloped roof" or an "angled arm" really slopes."""
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.GeomAbs import GeomAbs_Cylinder, GeomAbs_Plane
+    from fsgen.fslite import geom as G
+
+    count = 0
+    for body in result.solids:
+        for face in G.subshapes(body.shape, G.TopAbs_FACE):
+            surface = BRepAdaptor_Surface(G.TopoDS.Face(face))
+            kind = surface.GetType()
+            if kind == GeomAbs_Plane:
+                direction = surface.Plane().Axis().Direction()
+            elif kind == GeomAbs_Cylinder:
+                direction = surface.Cylinder().Axis().Direction()
+            else:
+                count += 1
+                continue
+            if max(abs(direction.X()), abs(direction.Y()), abs(direction.Z())) < 0.999:
+                count += 1
+    return count
+
+
+def has_sealed_cavity(result):
+    """A solid with more than one shell has a void no opening reaches (an open top box whose
+    lip was a full plate came out sealed shut, and nothing noticed)."""
+    from OCP.TopAbs import TopAbs_SHELL
+    from fsgen.fslite import geom as G
+
+    return any(len(G.subshapes(body.shape, TopAbs_SHELL)) > 1 for body in result.solids)
+
+
 def build(source, name, png_dir=None):
     DIAGNOSTICS.clear()
     try:
@@ -253,6 +303,18 @@ def build(source, name, png_dir=None):
         try:
             # Round faces (hole bores, posts, fillets): lets the site check "6 holes" really has 6.
             out["metrics"]["cylinder_faces"] = count_cylinder_faces(result)
+        except Exception:
+            pass
+        try:
+            out["metrics"]["slanted_faces"] = count_slanted_faces(result)
+        except Exception:
+            pass
+        try:
+            # First, because it decides whether the part is usable at all.
+            if has_sealed_cavity(result) and not any("closed shell with no opening" in note for note in out["notes"]):
+                out["notes"].insert(0, "The finished part has a hollow inside that is sealed on every side, so it cannot be seen or used. "
+                                       "Something covers the opening: a lid, top lip or cap must be a ring around the opening (cut its middle "
+                                       "out), or the cavity cutter must be taller so it breaks through the top.")
         except Exception:
             pass
         if not out["metrics"].get("bodies"):

@@ -336,7 +336,55 @@ function addPatternSeeds(text, mergeArgs) {
  * The piece then silently drops out of the merge (a spoked wheel came out as 9 loose pieces).
  * This points every later kit argument and qCreatedBy(..., EntityType.BODY) at the real id.
  */
+// opTransform moves an existing body: the body keeps the id it was made under, and the
+// transform's own id names nothing. A later kitMerge([..., id + "armMoved"]) silently dropped
+// the arm (an L bracket came out as two separate bars). Later references to the transform's id
+// are pointed at the body it moved; no other operation can share that id.
+function resolveTransformIds(source) {
+  const call = /\bopTransform\s*\(\s*context\s*,\s*id\s*\+\s*"(\w+)"\s*,\s*\{[^;]*?"bodies"\s*:\s*qCreatedBy\s*\(\s*id\s*\+\s*"(\w+)"\s*,\s*EntityType\.BODY\s*\)/g;
+  let text = source;
+  let renamed = 0;
+  let match;
+  while ((match = call.exec(text))) {
+    const [, moved, body] = match;
+    if (moved === body) continue;
+    const end = match.index + match[0].length;
+    const tail = text.slice(end);
+    const fixed = tail.replace(new RegExp(`\\bid\\s*\\+\\s*"${moved}"`, "g"), `id + "${body}"`);
+    if (fixed !== tail) renamed += 1;
+    text = text.slice(0, end) + fixed;
+  }
+  return { text, renamed };
+}
+
+// The same forgotten pattern seed as in addPatternSeeds, reached through a raw opBoolean: the
+// "tools" list names the pattern's copies but not the body they were copied from, which then
+// stays behind as a loose piece (a wheel's first spoke, or a hole cutter left in the part).
+function addPatternSeedsToBooleans(source) {
+  let renamed = 0;
+  const text = source.replace(/\bopBoolean\s*\(\s*context\s*,[^{]*\{[^;]*?\}\s*\)\s*;/g, call => {
+    let fixed = call;
+    for (const [entry, name] of call.matchAll(/\bqCreatedBy\s*\(\s*id\s*\+\s*"(\w+)"\s*,\s*EntityType\.BODY\s*\)/g)) {
+      const pattern = source.match(new RegExp(`\\bopPattern\\s*\\(\\s*context\\s*,\\s*id\\s*\\+\\s*"${name}"\\s*,\\s*\\{[^;]*?"entities"\\s*:\\s*qCreatedBy\\s*\\(\\s*id\\s*\\+\\s*"(\\w+)"\\s*,\\s*EntityType\\.BODY\\s*\\)`));
+      if (!pattern || new RegExp(`id\\s*\\+\\s*"${pattern[1]}"`).test(fixed)) continue;
+      // Only inside a list, where an extra entry is valid.
+      if (!/qUnion\s*\(\s*\[/.test(call)) continue;
+      fixed = fixed.replace(entry, `${entry}, qCreatedBy(id + "${pattern[1]}", EntityType.BODY)`);
+      renamed += 1;
+    }
+    return fixed;
+  });
+  return { text, renamed };
+}
+
 export function resolveKitIds(code) {
+  const moved = resolveTransformIds(String(code || ""));
+  const seeded = addPatternSeedsToBooleans(moved.text);
+  const result = resolveKitNames(seeded.text);
+  return { code: result.code, renamed: result.renamed + moved.renamed + seeded.renamed };
+}
+
+function resolveKitNames(code) {
   const text = String(code || "");
   const header = /\bkit(Cut|Merge)\s*\(\s*context\s*,\s*id\s*\+\s*"(\w+)"\s*,/g;
   const alias = {};

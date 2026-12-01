@@ -334,8 +334,8 @@ For college or job applications, here's what's genuinely strong about it, in ord
 
 1. **It checks AI output instead of trusting it.** Plenty of people wrap an AI model; few build the testing that tells you when it's wrong. This project runs the AI's code through two independent test builds and a design check, and it measured how often those checks agree with the real thing.
 2. **It has real numbers.** For example:
-   - the offline checks agreed with real Onshape on 17 of 17 calibration parts,
-   - they agreed on 6 of 6 AI-generated parts in a spot check,
+   - FS-Lite agreed with real Onshape on 17 of 17 calibration parts (an earlier measurement; rerun it before you quote it),
+   - in a spot check of 6 parts from the live site, each of the two checkers agreed with Onshape on 5. The two misses led to fixes or are listed as limits,
    - every example survives its dialog's extreme values in an automated test.
 
    Numbers beat adjectives.
@@ -348,7 +348,8 @@ For college or job applications, here's what's genuinely strong about it, in ord
 **For a resume** (adjust to what *you* built, and keep the numbers current):
 
 - Built a text-to-CAD pipeline that generates parametric Onshape FeatureScript with an LLM, then test-builds and design-checks every attempt before returning it.
-- Built offline FeatureScript test builds (Onshape's standard library on OpenCascade) that matched real Onshape on 17 of 17 calibration parts.
+- Integrated two offline FeatureScript test builds (FS-Lite, which is someone else's open-source project, and a simulator running Onshape's standard library on OpenCascade) and measured them against real Onshape.
+  Only list the parts you built yourself, and only numbers you can reproduce.
 - Added automated design checks (disconnected pieces, empty cuts, buried geometry, sealed containers) whose findings feed back into the AI's next attempt.
 
 **Show, don't tell:**
@@ -372,7 +373,7 @@ Be ready to explain the limits honestly (the README's Limitations section). Sayi
 
 **Why do the files say `FeatureScript 2931` when Onshape is newer?** Every FeatureScript file says which version of Onshape's library it was written for. Onshape keeps old versions working, so 2931 is fine. You can update the number later.
 
-**Why both FS-Lite *and* the simulator?** They fail in different ways. FS-Lite is fast and reports the part's size, volume and design notes, but it doesn't know every Onshape function. The simulator runs Onshape's real library, so it knows them all, but it's slower. Together they catch more than either one alone.
+**Why both FS-Lite *and* the simulator?** They fail in different ways. FS-Lite is fast and reports the part's size, volume and design notes, but it doesn't know every Onshape function. The simulator runs Onshape's real library, so it knows nearly all of them, but it's slower and a few kernel operations (hollowing a whole body, for one) are still missing. Together they catch more than either one alone.
 
 **Where do I change what the AI is told?** In [ai.js](../ai.js): search for `buildSystemPromptForRequest` (the main instructions) and `buildChatbotCandidatePrompt` (the per-request part). The part kit's instructions are `PART_KIT_PROMPT` in [partKit.js](../partKit.js).
 

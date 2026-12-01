@@ -56,3 +56,6 @@ __MACOSX/
 
 # CadQuery runtime used only to check BenchCAD conversions (scripts/benchcad_fs/check.py)
 .cq-venv/
+
+# Unrelated research files: kept on disk, not part of this project
+/outputs/
