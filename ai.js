@@ -3707,7 +3707,8 @@ function sanitizeFeatureScript(rawCode, opts = {}) {
   // Array length fix: replace arr.length with size(arr)
   {
     const before = code;
-    code = code.replace(/\b([A-Za-z_]\w*)\.length\b/g, "size($1)");
+    // Not definition.length: that is a dialog parameter, and size(definition) broke the part.
+    code = code.replace(/\b(?!definition\.)([A-Za-z_]\w*)\.length\b/g, "size($1)");
     if (code !== before) record("array_length_to_size", before, code);
   }
 
@@ -3844,7 +3845,7 @@ function sanitizeFeatureScriptOption2(rawCode, opts = {}) {
   {
     const before = code;
     code = mapCodeOutsideCommentsAndStrings(fixIncrementOperators(code), part => part
-      .replace(/\b([A-Za-z_]\w*)\.length\b/g, "size($1)"));
+      .replace(/\b(?!definition\.)([A-Za-z_]\w*)\.length\b/g, "size($1)"));
     record("option2_incdec_and_length_normalize", before, code);
   }
 
@@ -8727,7 +8728,8 @@ function validateFeatureScript(code) {
       addIssue(lineNo, "Lambda parameters cannot have type annotations (e.g. 'x is number'). Use untyped params: function(x, y).", line);
     }
     // .length on FeatureScript arrays is invalid — FS has no .length property
-    if (/\w+\s*\[\s*\w+\.length\b/.test(line) || /\.\s*length\b/.test(line)) {
+    // (definition.length is a dialog parameter that happens to be called length).
+    if (/(?<!\bdefinition)\.\s*length\b/.test(line)) {
       addIssue(lineNo, "FeatureScript arrays have no .length property. Use a hardcoded index or size() if available.", line);
     }
     if (/\bqSketchRegion\s*\(\s*(sk|sketch\w*)\s*[),]/.test(line)) {
@@ -9009,7 +9011,7 @@ export function hasFatalFeatureScriptPatterns(code) {
   }
 
   // 3) .length dynamic indexing
-  if (/\.\s*length\b/.test(code)) {
+  if (/(?<!\bdefinition)\.\s*length\b/.test(code)) {
     issues.push({ code: 'array_length_indexing', message: 'Dynamic array length indexing detected (forbidden).' });
   }
 
