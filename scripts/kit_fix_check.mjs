@@ -1,7 +1,7 @@
 // Regression test for the part-kit repairs in partKit.js and the translation() rewrite:
 //   node scripts/kit_fix_check.mjs
 import { appendAutoMerge, appendKeepLargest, autoCutOrphanCutters, autoFixKitTargets, guardFinishingOps } from "../partKit.js";
-import { autoFixRuntimeTypes } from "../featureScriptGeometry.js";
+import { autoFixBoundTriples, autoFixRuntimeTypes } from "../featureScriptGeometry.js";
 
 let failures = 0;
 function check(name, actual, expected) {
@@ -166,6 +166,23 @@ check("vector(... / inch, 0) * inch untouched",
 check("unitless direction vector untouched",
   autoFixRuntimeTypes("var d = vector(0, 0, 1);").code,
   "var d = vector(0, 0, 1);");
+
+// 7g) dialog ranges: default outside min..max, arithmetic, integer rounding
+check("default below min widens the range",
+  autoFixBoundTriples("isLength(definition.tabYPos, { (inch) : [0, -0.75, 3] } as LengthBoundSpec);").code,
+  "isLength(definition.tabYPos, { (inch) : [-0.75, -0.75, 3] } as LengthBoundSpec);");
+check("arithmetic worked out",
+  autoFixBoundTriples("isLength(definition.holeXPos, { (inch) : [0.1, 1/2, 3*2] } as LengthBoundSpec);").code,
+  "isLength(definition.holeXPos, { (inch) : [0.1, 0.5, 6] } as LengthBoundSpec);");
+check("integer range rounded and widened",
+  autoFixBoundTriples("isInteger(definition.count, { (unitless) : [2, 12, 10] } as IntegerBoundSpec);").code,
+  "isInteger(definition.count, { (unitless) : [2, 12, 12] } as IntegerBoundSpec);");
+check("a correct range is untouched",
+  autoFixBoundTriples("isLength(definition.w, { (inch) : [0.5, 2, 10] } as LengthBoundSpec);").code,
+  "isLength(definition.w, { (inch) : [0.5, 2, 10] } as LengthBoundSpec);");
+check("a range with a parameter is left for the validator",
+  autoFixBoundTriples("isLength(definition.w, { (inch) : [0.5, definition.h, 10] } as LengthBoundSpec);").code,
+  "isLength(definition.w, { (inch) : [0.5, definition.h, 10] } as LengthBoundSpec);");
 
 // 8) one join of everything at the end of the feature body
 const feature = lines(
