@@ -58,7 +58,7 @@ How well the offline checks match real Onshape (a snapshot from November 2026; t
 | --- | --- |
 | FS-Lite test build vs real Onshape, calibration parts (measured earlier in the project, not repeated since) | 17 / 17 agree |
 | FS-Lite vs real Onshape, 6 parts from the live site (Nov 2026) | 5 / 6 agree. It rejected a bracket Onshape builds, because it lacked one function (fixed since) |
-| Simulator vs real Onshape, the same 6 parts | 5 / 6 agree. It could not finish a mug that hollows a whole body |
+| Simulator vs real Onshape, the same 6 parts | 5 / 6 agree. It could not finish a mug that hollows a whole body (supported since) |
 | Parts in the picture above, built in a real Onshape Part Studio | 8 / 8 build as one part |
 | Simulator suite: every library example and generator output, each parameter at its min and max | 60 / 60 build |
 | Known Onshape mistakes the simulator must reject | 20 / 20 rejected |
