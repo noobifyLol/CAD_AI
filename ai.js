@@ -9,7 +9,7 @@ import { FEATURESCRIPT_PLAN_JSON_SCHEMA, buildPlanSystemPrompt, validatePlan, co
 import { autoAlignSweepProfiles, autoCloseOpenProfiles, autoDeclareMissingParams, autoFilterInnerLoops, autoFixQueryFilters, autoFixRevolveAxisAlongNormal, autoFixRuntimeTypes, checkFeatureScriptGeometry } from "./featureScriptGeometry.js";
 import { localBuildFeatureScript } from "./localBuild.js";
 import { autoFixMixedUnits } from "./unitFixer.js";
-import { PART_KIT_PROMPT, appendAutoMerge, appendKeepLargest, autoFixKitTargets, ensurePartKit, guardFinishingOps, resolveKitIds, stripPartKit } from "./partKit.js";
+import { PART_KIT_PROMPT, appendAutoMerge, appendKeepLargest, autoCutOrphanCutters, autoFixKitTargets, ensurePartKit, guardFinishingOps, resolveKitIds, stripPartKit } from "./partKit.js";
 import { datasetReferenceBlock } from "./datasetReferences.js";
 import { benchcadPart } from "./benchcadParts.js";
 import { headNoun, libraryInfo } from "./deepcadLibrary.js";
@@ -3692,6 +3692,18 @@ function sanitizeFeatureScript(rawCode, opts = {}) {
     }
   } catch {
     // leave as is; the build check reports it
+  }
+
+  // Cutters made but never used (a cut-off answer, or a forgotten cut): subtract them.
+  try {
+    const before = code;
+    const result = autoCutOrphanCutters(code);
+    if (result.cutters.length) {
+      code = result.code;
+      record("cut_orphan_cutters", before, code);
+    }
+  } catch {
+    // leave as is
   }
 
   // Fillets and chamfers are finishing touches: one that cannot be made is skipped (try silent)

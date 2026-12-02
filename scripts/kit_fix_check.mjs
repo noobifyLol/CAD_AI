@@ -1,6 +1,6 @@
 // Regression test for the part-kit repairs in partKit.js and the translation() rewrite:
 //   node scripts/kit_fix_check.mjs
-import { appendAutoMerge, appendKeepLargest, autoFixKitTargets, guardFinishingOps } from "../partKit.js";
+import { appendAutoMerge, appendKeepLargest, autoCutOrphanCutters, autoFixKitTargets, guardFinishingOps } from "../partKit.js";
 import { autoFixRuntimeTypes } from "../featureScriptGeometry.js";
 
 let failures = 0;
@@ -193,6 +193,16 @@ const dropped = appendKeepLargest(feature);
 check("fragment removal inside the feature body", dropped.indexOf("dropLoose") > dropped.indexOf("kitBox") && dropped.indexOf("dropLoose") < dropped.indexOf("    });"), true);
 check("fragment removal keeps the largest", dropped.includes("qLargest(qBodyType(qCreatedBy(id, EntityType.BODY), BodyType.SOLID))"), true);
 check("fragment removal added once", appendKeepLargest(dropped), dropped);
+
+// 10) comments with brackets do not move the end of the feature; unused cutters get cut
+const commented = feature.replace('        kitBox(context, id + "main"', '        // 1) Base plate (front\n        kitBox(context, id + "main"');
+const joined = appendAutoMerge(commented);
+check("comment brackets ignored when finding the feature end", joined.indexOf("autoMerge") > joined.indexOf("kitBox") && joined.indexOf("autoMerge") < joined.indexOf("    });"), true);
+const withCutter = commented.replace('        kitBox(context, id + "main", skPlane, 0, 0, 0, 1, 1, 1);', '        kitBox(context, id + "main", skPlane, 0, 0, 0, 1, 1, 1);\n        kitBox(context, id + "backSlotRaw", skPlane, 0, 0, 0.5, 0.2, 2, 0.3);\n        kitCylinder(context, id + "holeBoss", skPlane, 0, 0, 1, 0.2, 0.3);');
+const orphan = autoCutOrphanCutters(withCutter);
+check("an unused cutter is cut from the part", orphan.cutters.join(",") === "backSlotRaw" && orphan.code.includes('qCreatedBy(id + "backSlotRaw", EntityType.BODY)'), true);
+check("a boss named after a hole is not a cutter", !orphan.cutters.includes("holeBoss"), true);
+check("a cutter that is used is left alone", autoCutOrphanCutters(withCutter + '\nkitCut(context, id + "c", id + "main", [id + "backSlotRaw"]);').cutters.length === 0, true);
 
 console.log(failures === 0 ? "\nALL KIT FIX CHECKS PASSED" : `\n${failures} CHECK(S) FAILED`);
 process.exit(failures === 0 ? 0 : 1);

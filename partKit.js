@@ -134,6 +134,19 @@ function callArguments(text, open) {
       while (i < text.length && text[i] !== '"') i += text[i] === "\\" ? 2 : 1;
       continue;
     }
+    // Comments are not code: "// 1) Base plate" must not close a bracket.
+    if (ch === "/" && text[i + 1] === "/") {
+      const end = text.indexOf("\n", i);
+      if (end < 0) return null;
+      i = end;
+      continue;
+    }
+    if (ch === "/" && text[i + 1] === "*") {
+      const end = text.indexOf("*/", i + 2);
+      if (end < 0) return null;
+      i = end + 1;
+      continue;
+    }
     if ("([{".includes(ch)) depth += 1;
     else if (")]}".includes(ch)) {
       depth -= 1;
@@ -298,6 +311,46 @@ export function appendKeepLargest(source) {
   ].join("\n");
   const before = text.slice(0, bodyEnd).replace(/[ \t]*$/, "");
   return `${before}${before.endsWith("\n") ? "" : "\n"}${drop}${text.slice(bodyEnd)}`;
+}
+
+// A body named as a cutter: the name ENDS in a cutter word ("backSlotRaw", "hole3", "ventCut"),
+// so "holeBoss" (a boss around a hole) is not one.
+const CUTTER_NAME = /(?:^|[a-z0-9])(?:cut|cutter|tool|hole|slot|pocket|vent|groove|notch|bore|opening|recess|window|keyway)(?:raw)?\d*$|^(?:cut|hole|slot|pocket|vent|groove|notch|bore|opening|recess)(?:raw)?\d*$/i;
+
+/**
+ * Cutters the code makes but never uses: subtract them from the rest of the part. Happens when
+ * the AI's answer is cut off right after it made a cutter (a phone stand's cable slot was left
+ * standing as a second solid) or when it simply forgets the cut. Only bodies whose names end in
+ * a cutter word and that are never mentioned again count. Returns { code, cutters }.
+ */
+export function autoCutOrphanCutters(source) {
+  const text = String(source || "");
+  const made = [...text.matchAll(/\b(?:kitBox|kitCylinder|kitRod|fCylinder|fCuboid|opExtrude|opRevolve)\s*\(\s*context\s*,\s*id\s*\+\s*"(\w+)"/g)];
+  const orphans = [];
+  for (const m of made) {
+    const name = m[1];
+    if (!CUTTER_NAME.test(name) || orphans.includes(name)) continue;
+    const mentions = text.split(new RegExp(`id\\s*\\+\\s*"${name}"`)).length - 1;
+    if (mentions === 1) orphans.push(name);
+  }
+  if (!orphans.length) return { code: text, cutters: [] };
+  const head = /\bdefineFeature\s*\(/.exec(text);
+  if (!head) return { code: text, cutters: [] };
+  const parsed = callArguments(text, head.index + head[0].length - 1);
+  if (!parsed) return { code: text, cutters: [] };
+  const bodyEnd = text.lastIndexOf("}", parsed.end);
+  if (bodyEnd < 0) return { code: text, cutters: [] };
+  const tools = `qUnion([${orphans.map(name => `qCreatedBy(id + "${name}", EntityType.BODY)`).join(", ")}])`;
+  const cut = [
+    `        // Cutters made but never used (${orphans.join(", ")}): remove them from the part.`,
+    "        try silent",
+    "        {",
+    `            opBoolean(context, id + "orphanCut", { "tools" : ${tools}, "targets" : qSubtraction(qBodyType(qCreatedBy(id, EntityType.BODY), BodyType.SOLID), ${tools}), "operationType" : BooleanOperationType.SUBTRACTION });`,
+    "        }",
+    "    ",
+  ].join("\n");
+  const before = text.slice(0, bodyEnd).replace(/[ \t]*$/, "");
+  return { code: `${before}${before.endsWith("\n") ? "" : "\n"}${cut}${text.slice(bodyEnd)}`, cutters: orphans };
 }
 
 const KIT_CALL =/\bkit(?:Box|Cylinder|Rod|Merge|Cut|Point|Len)\s*\(/;
