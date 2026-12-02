@@ -6,10 +6,10 @@ import Groq from "groq-sdk";
 import { isOnshapeConfigured, testCompileFeatureScript } from "./onshapeClient.js";
 import { simulateFeatureScript } from "./simulatorClient.js";
 import { FEATURESCRIPT_PLAN_JSON_SCHEMA, buildPlanSystemPrompt, validatePlan, compilePlanToFeatureScript } from "./planCompiler.js";
-import { autoAlignSweepProfiles, autoCloseOpenProfiles, autoDeclareMissingParams, autoFilterInnerLoops, autoFixQueryFilters, autoFixRevolveAxisAlongNormal, autoFixRuntimeTypes, checkFeatureScriptGeometry } from "./featureScriptGeometry.js";
+import { autoAlignSweepProfiles, autoFixBoundTriples, autoCloseOpenProfiles, autoDeclareMissingParams, autoFilterInnerLoops, autoFixQueryFilters, autoFixRevolveAxisAlongNormal, autoFixRuntimeTypes, checkFeatureScriptGeometry } from "./featureScriptGeometry.js";
 import { localBuildFeatureScript } from "./localBuild.js";
 import { autoFixMixedUnits } from "./unitFixer.js";
-import { PART_KIT_PROMPT, appendAutoMerge, appendKeepLargest, autoFixKitTargets, ensurePartKit, guardFinishingOps, resolveKitIds, stripPartKit } from "./partKit.js";
+import { PART_KIT_PROMPT, appendAutoMerge, appendKeepLargest, autoCutOrphanCutters, autoFixCenterZ, autoFixKitTargets, ensurePartKit, guardFinishingOps, resolveKitIds, stripPartKit } from "./partKit.js";
 import { datasetReferenceBlock } from "./datasetReferences.js";
 import { benchcadPart } from "./benchcadParts.js";
 import { headNoun, libraryInfo } from "./deepcadLibrary.js";
@@ -3692,6 +3692,42 @@ function sanitizeFeatureScript(rawCode, opts = {}) {
     }
   } catch {
     // leave as is; the build check reports it
+  }
+
+  // kitBox/kitCylinder given the piece's center height ("h / 2") instead of its bottom.
+  try {
+    const before = code;
+    const result = autoFixCenterZ(code);
+    if (result.fixed) {
+      code = result.code;
+      record("kit_center_z_to_bottom", before, code);
+    }
+  } catch {
+    // leave as is
+  }
+
+  // Dialog ranges with the default outside min..max, or written as arithmetic ("1/2").
+  try {
+    const before = code;
+    const result = autoFixBoundTriples(code);
+    if (result.fixed) {
+      code = result.code;
+      record("bound_triples_fixed", before, code);
+    }
+  } catch {
+    // leave as is; the validator reports it
+  }
+
+  // Cutters made but never used (a cut-off answer, or a forgotten cut): subtract them.
+  try {
+    const before = code;
+    const result = autoCutOrphanCutters(code);
+    if (result.cutters.length) {
+      code = result.code;
+      record("cut_orphan_cutters", before, code);
+    }
+  } catch {
+    // leave as is
   }
 
   // Fillets and chamfers are finishing touches: one that cannot be made is skipped (try silent)

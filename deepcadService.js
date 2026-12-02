@@ -128,10 +128,15 @@ export async function generateFromLibrary(prompt, { sizeInches = null, featureLa
   const text = String(prompt || "").trim();
   if (!text || LIBRARY_3D_ONLY.test(text)) return null;
   const started = Date.now();
-  const match = matchLibraryPart(text, sequence => {
+  const fits = sequence => {
     const compiled = compileCadSequenceToFeatureScript(sequence);
     return compiled.ok && !findMissingFeatures(text, compiled.sequence).length;
-  });
+  };
+  // Every "new body" step starts a separate piece: prefer a design that is one piece (a
+  // "headphone stand" came back as three loose parts), and take a multi-piece one only if
+  // nothing else fits.
+  const newBodies = sequence => (sequence?.steps || []).filter(step => step.extrude?.operation === "new").length;
+  const match = matchLibraryPart(text, sequence => newBodies(sequence) <= 1 && fits(sequence)) || matchLibraryPart(text, fits);
   if (!match) return null;
   const size = Number(sizeInches) > 0 ? Number(sizeInches) : parseOverallSizeInches(text);
   const label = featureLabel || labelFromPrompt(text);

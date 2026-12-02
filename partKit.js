@@ -134,6 +134,19 @@ function callArguments(text, open) {
       while (i < text.length && text[i] !== '"') i += text[i] === "\\" ? 2 : 1;
       continue;
     }
+    // Comments are not code: "// 1) Base plate" must not close a bracket.
+    if (ch === "/" && text[i + 1] === "/") {
+      const end = text.indexOf("\n", i);
+      if (end < 0) return null;
+      i = end;
+      continue;
+    }
+    if (ch === "/" && text[i + 1] === "*") {
+      const end = text.indexOf("*/", i + 2);
+      if (end < 0) return null;
+      i = end + 1;
+      continue;
+    }
     if ("([{".includes(ch)) depth += 1;
     else if (")]}".includes(ch)) {
       depth -= 1;
@@ -298,6 +311,91 @@ export function appendKeepLargest(source) {
   ].join("\n");
   const before = text.slice(0, bodyEnd).replace(/[ \t]*$/, "");
   return `${before}${before.endsWith("\n") ? "" : "\n"}${drop}${text.slice(bodyEnd)}`;
+}
+
+/**
+ * kitBox/kitCylinder take the BOTTOM z, but models often pass the piece's center height,
+ * writing it from the piece's own height: "outerHeight / 2", "wall + innerH / 2". Those forms can
+ * only mean the center, so they become the bottom: H/2 -> 0, A + H/2 -> A (a toothbrush holder's
+ * wall and tabs floated half their height up). "A - H/2" is left alone: it is just as often a
+ * correct bottom worked out from a center ("handleCenterZ - handleLength / 2").
+ * Returns { code, fixed }.
+ */
+export function autoFixCenterZ(source) {
+  const text = String(source || "");
+  let out = "";
+  let last = 0;
+  let fixed = 0;
+  const calls = /\bkit(Box|Cylinder)\s*\(\s*context\s*,/g;
+  let match;
+  while ((match = calls.exec(text))) {
+    const open = match.index + match[0].indexOf("(");
+    const parsed = callArguments(text, open);
+    if (!parsed) continue;
+    const { args, end } = parsed;
+    calls.lastIndex = end + 1;
+    const heightIndex = match[1] === "Box" ? 8 : 7;
+    if (args.length !== heightIndex + 1) continue;
+    const squash = s => s.replace(/\s+/g, "");
+    const height = squash(args[heightIndex]);
+    const z = squash(args[5]);
+    if (!height || !/^[\w.()*]+$/.test(height)) continue;
+    const half = [`${height}/2`, `(${height})/2`, `${height}*0.5`, `0.5*${height}`, `${height}/2.0`];
+    let bottom = null;
+    if (half.includes(z)) bottom = "0";
+    else {
+      for (const h of half) {
+        if (z.endsWith(`+${h}`) && z.length > h.length + 1) { bottom = args[5].trim().replace(new RegExp(`\\s*\\+\\s*${h.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").split("").join("\\s*")}\\s*$`), ""); break; }
+      }
+    }
+    if (bottom === null || squash(bottom) === z) continue;
+    const next = [...args];
+    next[5] = ` ${bottom}`;
+    out += text.slice(last, open) + `(${next.join(",")})`;
+    last = end + 1;
+    fixed += 1;
+  }
+  return { code: out + text.slice(last), fixed };
+}
+
+// A body named as a cutter: the name ENDS in a cutter word ("backSlotRaw", "hole3", "ventCut"),
+// so "holeBoss" (a boss around a hole) is not one.
+const CUTTER_NAME = /(?:^|[a-z0-9])(?:cut|cutter|tool|hole|slot|pocket|vent|groove|notch|bore|opening|recess|window|keyway)(?:raw)?\d*$|^(?:cut|hole|slot|pocket|vent|groove|notch|bore|opening|recess)(?:raw)?\d*$/i;
+
+/**
+ * Cutters the code makes but never uses: subtract them from the rest of the part. Happens when
+ * the AI's answer is cut off right after it made a cutter (a phone stand's cable slot was left
+ * standing as a second solid) or when it simply forgets the cut. Only bodies whose names end in
+ * a cutter word and that are never mentioned again count. Returns { code, cutters }.
+ */
+export function autoCutOrphanCutters(source) {
+  const text = String(source || "");
+  const made = [...text.matchAll(/\b(?:kitBox|kitCylinder|kitRod|fCylinder|fCuboid|opExtrude|opRevolve)\s*\(\s*context\s*,\s*id\s*\+\s*"(\w+)"/g)];
+  const orphans = [];
+  for (const m of made) {
+    const name = m[1];
+    if (!CUTTER_NAME.test(name) || orphans.includes(name)) continue;
+    const mentions = text.split(new RegExp(`id\\s*\\+\\s*"${name}"`)).length - 1;
+    if (mentions === 1) orphans.push(name);
+  }
+  if (!orphans.length) return { code: text, cutters: [] };
+  const head = /\bdefineFeature\s*\(/.exec(text);
+  if (!head) return { code: text, cutters: [] };
+  const parsed = callArguments(text, head.index + head[0].length - 1);
+  if (!parsed) return { code: text, cutters: [] };
+  const bodyEnd = text.lastIndexOf("}", parsed.end);
+  if (bodyEnd < 0) return { code: text, cutters: [] };
+  const tools = `qUnion([${orphans.map(name => `qCreatedBy(id + "${name}", EntityType.BODY)`).join(", ")}])`;
+  const cut = [
+    `        // Cutters made but never used (${orphans.join(", ")}): remove them from the part.`,
+    "        try silent",
+    "        {",
+    `            opBoolean(context, id + "orphanCut", { "tools" : ${tools}, "targets" : qSubtraction(qBodyType(qCreatedBy(id, EntityType.BODY), BodyType.SOLID), ${tools}), "operationType" : BooleanOperationType.SUBTRACTION });`,
+    "        }",
+    "    ",
+  ].join("\n");
+  const before = text.slice(0, bodyEnd).replace(/[ \t]*$/, "");
+  return { code: `${before}${before.endsWith("\n") ? "" : "\n"}${cut}${text.slice(bodyEnd)}`, cutters: orphans };
 }
 
 const KIT_CALL =/\bkit(?:Box|Cylinder|Rod|Merge|Cut|Point|Len)\s*\(/;

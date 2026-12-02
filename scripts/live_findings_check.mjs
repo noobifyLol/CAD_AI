@@ -78,6 +78,19 @@ export const box = defineFeature(function(context is Context, id is Id, definiti
   const open = await localBuildFeatureScript(box(false));
   check('a sealed box is flagged', (sealed.notes || []).some(note => /sealed on every side/.test(note)), JSON.stringify(sealed));
   check('an open box is not flagged', open.ok === true && !(open.notes || []).some(note => /sealed/.test(note)), JSON.stringify(open));
+  // A piece floating above the base: the note says which piece and how far to lower it.
+  const floating = await localBuildFeatureScript(`FeatureScript 2931;
+import(path : "onshape/std/geometry.fs", version : "2931.0");
+annotation { "Feature Type Name" : "Gap" }
+export const gap = defineFeature(function(context is Context, id is Id, definition is map)
+    precondition { }
+    {
+        fCuboid(context, id + "base", { "corner1" : vector(-2, -2, 0) * inch, "corner2" : vector(2, 2, 0.2) * inch });
+        fCuboid(context, id + "cradle", { "corner1" : vector(-1, -1, 0.5) * inch, "corner2" : vector(1, 1, 2) * inch });
+        opBoolean(context, id + "join", { "tools" : qUnion([qCreatedBy(id + "base", EntityType.BODY), qCreatedBy(id + "cradle", EntityType.BODY)]), "operationType" : BooleanOperationType.UNION });
+    });
+`);
+  check('a floating piece is named with how far to lower it', (floating.notes || []).some(note => /"cradle" touches nothing: its bottom is 0\.3 in above the top of "base": lower it by 0\.32 in/.test(note)), JSON.stringify(floating.notes));
 } else {
   console.log('SKIP build checks (.fsgen not installed: npm run setup)');
 }

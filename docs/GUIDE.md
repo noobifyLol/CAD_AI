@@ -373,7 +373,7 @@ Be ready to explain the limits honestly (the README's Limitations section). Sayi
 
 **Why do the files say `FeatureScript 2931` when Onshape is newer?** Every FeatureScript file says which version of Onshape's library it was written for. Onshape keeps old versions working, so 2931 is fine. You can update the number later.
 
-**Why both FS-Lite *and* the simulator?** They fail in different ways. FS-Lite is fast and reports the part's size, volume and design notes, but it doesn't know every Onshape function. The simulator runs Onshape's real library, so it knows nearly all of them, but it's slower and a few kernel operations (hollowing a whole body, for one) are still missing. Together they catch more than either one alone.
+**Why both FS-Lite *and* the simulator?** They fail in different ways. FS-Lite is fast and reports the part's size, volume and design notes, but it doesn't know every Onshape function. The simulator runs Onshape's real library, so it knows nearly all of them, but it's slower and a few rarely used kernel operations are still missing. Together they catch more than either one alone.
 
 **Where do I change what the AI is told?** In [ai.js](../ai.js): search for `buildSystemPromptForRequest` (the main instructions) and `buildChatbotCandidatePrompt` (the per-request part). The part kit's instructions are `PART_KIT_PROMPT` in [partKit.js](../partKit.js).
 

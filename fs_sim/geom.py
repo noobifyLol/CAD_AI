@@ -21,7 +21,7 @@ from OCP.BRepClass import BRepClass_FaceClassifier
 from OCP.BRepFilletAPI import BRepFilletAPI_MakeChamfer, BRepFilletAPI_MakeFillet
 from OCP.BRepGProp import BRepGProp
 from OCP.BRepMesh import BRepMesh_IncrementalMesh
-from OCP.BRepOffsetAPI import BRepOffsetAPI_MakePipe, BRepOffsetAPI_MakeThickSolid, BRepOffsetAPI_ThruSections
+from OCP.BRepOffsetAPI import BRepOffsetAPI_MakeOffsetShape, BRepOffsetAPI_MakePipe, BRepOffsetAPI_MakeThickSolid, BRepOffsetAPI_ThruSections
 from OCP.BRepPrimAPI import BRepPrimAPI_MakePrism, BRepPrimAPI_MakeRevol
 from OCP.BRepTools import BRepTools
 from OCP.Bnd import Bnd_Box
@@ -1415,17 +1415,31 @@ class Geom:
             if body.kind != "SOLID":
                 raise FSError("opShell: selection must be faces of a solid")
             faces = [r.shape for r in items if r.kind == "FACE"]
-            if not faces:
-                raise SimulatorGap("opShell hollowing a whole body without removing faces")
             box = bbox(body.shape)
             smallest = min(box[3] - box[0], box[4] - box[1], box[5] - box[2])
-            if thickness < 0 and abs(thickness) >= smallest:
+            # A closed hollow needs room for a wall on both sides; an open shell for one.
+            walls = 1 if faces else 2
+            if thickness < 0 and walls * abs(thickness) >= smallest:
                 raise FSError(f"opShell failed: wall thickness {abs(thickness) / 0.0254:.4g} in is not smaller than the part ({smallest / 0.0254:.4g} in)")
-            maker = BRepOffsetAPI_MakeThickSolid()
-            maker.MakeThickSolidByJoin(body.shape, list_of(faces), thickness, 1e-6)
-            maker.Build()
-            if not maker.IsDone():
-                raise FSError("opShell failed (wall too thick for the part?)")
+            if faces:
+                maker = BRepOffsetAPI_MakeThickSolid()
+                maker.MakeThickSolidByJoin(body.shape, list_of(faces), thickness, 1e-6)
+                maker.Build()
+                if not maker.IsDone():
+                    raise FSError("opShell failed (wall too thick for the part?)")
+            else:
+                # Hollowing the whole body (no face removed): a closed solid with a sealed cavity,
+                # i.e. the body minus its inward offset (or the outward offset minus the body).
+                offset = BRepOffsetAPI_MakeOffsetShape()
+                offset.PerformByJoin(body.shape, thickness, 1e-6)
+                offset.Build()
+                if not offset.IsDone():
+                    raise FSError("opShell failed (wall too thick for the part?)")
+                other = offset.Shape()
+                maker = BRepAlgoAPI_Cut(body.shape, other) if thickness < 0 else BRepAlgoAPI_Cut(other, body.shape)
+                maker.Build()
+                if not maker.IsDone():
+                    raise FSError("opShell failed (wall too thick for the part?)")
             shape = maker.Shape()
             original = volume(body.shape)
             result_volume = volume(shape)

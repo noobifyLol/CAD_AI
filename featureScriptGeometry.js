@@ -971,6 +971,48 @@ function rewriteCallArgs(text, name, rewrite) {
 }
 
 /**
+ * Dialog ranges the AI wrote wrong: isLength/isInteger bounds [min, default, max] where the
+ * default lies outside min..max ("min <= default <= max"), or where a value is plain-number
+ * arithmetic ("1/2", "0.25 * 3"). The arithmetic is worked out and the range widened to hold the
+ * default (the value the AI meant to start with); integer ranges are rounded.
+ * Returns { code, fixed }.
+ */
+export function autoFixBoundTriples(source) {
+  let fixed = 0;
+  const code = String(source || "").replace(
+    /(\bis(Length|Integer)\s*\(\s*definition\.\w+\s*,\s*\{\s*\(\s*\w+\s*\)\s*:\s*\[)([^\]\n]*)(\])/g,
+    (whole, open, kind, inner, close) => {
+      const parts = inner.split(",").map(part => part.trim());
+      if (parts.length !== 3) return whole;
+      const values = parts.map(part => {
+        if (/^[-+]?\d*\.?\d+(e[-+]?\d+)?$/i.test(part)) return Number(part);
+        if (!/^[-+*/().\d\s]+$/.test(part) || !/\d/.test(part)) return NaN;
+        try {
+          const value = Function(`"use strict"; return (${part});`)();
+          return Number.isFinite(value) ? value : NaN;
+        } catch {
+          return NaN;
+        }
+      });
+      if (values.some(value => !Number.isFinite(value))) return whole;
+      let [low, start, high] = values;
+      if (kind === "Integer") [low, start, high] = [Math.floor(low), Math.round(start), Math.ceil(high)];
+      if (low > high) [low, high] = [high, low];
+      low = Math.min(low, start);
+      high = Math.max(high, start);
+      // Only a real change counts: "1.0" written as "1" is the same range.
+      const arithmetic = parts.some(part => !/^[-+]?\d*\.?\d+(e[-+]?\d+)?$/i.test(part));
+      const moved = [low, start, high].some((value, k) => Math.abs(value - values[k]) > 1e-12);
+      if (!arithmetic && !moved) return whole;
+      const text = [low, start, high].map(value => String(Number(value.toFixed(6))));
+      fixed += 1;
+      return `${open}${text.join(", ")}${close}`;
+    },
+  );
+  return { code, fixed };
+}
+
+/**
  * A name declared with var twice in the same block fails in Onshape; the second declaration
  * becomes an assignment. Tracks blocks by braces (skipping strings and comments); a var inside
  * for (...) belongs to the loop, so two loops may both declare i.

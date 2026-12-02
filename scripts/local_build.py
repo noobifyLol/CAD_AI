@@ -119,6 +119,40 @@ def _buried_pieces(tools):
     return found[:3]
 
 
+def _floating_pieces(tools):
+    """For union tools that touch none of the others: (piece, nearest, gap text). The gap says how
+    far off the piece is and, when it floats above or below its neighbour, by how much to move it."""
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+
+    boxes = [_G.bbox([t.shape]) for t in tools]
+    found = []
+    for i, piece in enumerate(tools):
+        best = None
+        for j, other in enumerate(tools):
+            if i == j:
+                continue
+            dist = BRepExtrema_DistShapeShape(piece.shape, other.shape)
+            if not dist.IsDone():
+                continue
+            gap = dist.Value()
+            if best is None or gap < best[0]:
+                best = (gap, j)
+        if best is None or best[0] <= 1e-7:
+            continue  # touches something
+        gap, j = best
+        (lo_i, hi_i), (lo_j, hi_j) = boxes[i], boxes[j]
+        inch = 0.0254
+        if lo_i[2] > hi_j[2] - 1e-9:
+            move = f'its bottom is {(lo_i[2] - hi_j[2]) / inch:.3g} in above the top of "{_piece_name(tools[j])}": lower it by {(lo_i[2] - hi_j[2]) / inch + 0.02:.3g} in so it sinks 0.02 in'
+        elif hi_i[2] < lo_j[2] + 1e-9:
+            move = f'its top is {(lo_j[2] - hi_i[2]) / inch:.3g} in below the bottom of "{_piece_name(tools[j])}": raise it by {(lo_j[2] - hi_i[2]) / inch + 0.02:.3g} in so it sinks 0.02 in'
+        else:
+            move = f'it is {gap / inch:.3g} in away from "{_piece_name(tools[j])}" sideways: move it that far toward it (plus 0.02 in of overlap)'
+        found.append((_piece_name(piece), move))
+    return found[:3]
+
+
+
 # qEdgeTopologyFilter (the usual way to pick a solid's edges for opFillet/opChamfer). Onshape's
 # EdgeTopology values; every edge of a solid is TWO_SIDED (it lies between two faces).
 _std.ENUMS.setdefault("EdgeTopology", ["WIRE", "ONE_SIDED", "TWO_SIDED", "LAMINAR"])
@@ -209,11 +243,16 @@ def _register_with_extras(self):
             tools = []
         before_count, before_volume, tools_volume = len(solids()), volume(solids()), volume(tools)
         buried = []
+        floating = []
         if kind == "UNION" and 2 <= len(tools) <= 12:
             try:
                 buried = _buried_pieces(tools)
             except Exception:
                 buried = []
+            try:
+                floating = _floating_pieces(tools)
+            except Exception:
+                floating = []
         result = original_boolean.fn(ctx, oid, m)
         label = _label(oid, "boolean")
         for inner, outer in buried:
@@ -231,8 +270,10 @@ def _register_with_extras(self):
         elif kind == "UNION" and len(tools) >= 2:
             pieces = after_count - (before_count - len(tools))
             if pieces >= 2:
+                where = " ".join(f'"{name}" touches nothing: {move}.' for name, move in floating)
                 DIAGNOSTICS.append(f'opBoolean "{label}" (UNION) left {pieces} separate pieces: those bodies do not touch. '
-                                   "Move each piece so it overlaps its neighbour (shared volume, not just a gap or an edge).")
+                                   + (where + " " if where else "")
+                                   + "Move each piece so it overlaps its neighbour (shared volume, not just a gap or an edge).")
         return result
 
     self.b["opBoolean"] = _std.Builtin("opBoolean", op_boolean)

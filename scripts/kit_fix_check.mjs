@@ -1,7 +1,7 @@
 // Regression test for the part-kit repairs in partKit.js and the translation() rewrite:
 //   node scripts/kit_fix_check.mjs
-import { appendAutoMerge, appendKeepLargest, autoFixKitTargets, guardFinishingOps } from "../partKit.js";
-import { autoFixRuntimeTypes } from "../featureScriptGeometry.js";
+import { appendAutoMerge, appendKeepLargest, autoCutOrphanCutters, autoFixCenterZ, autoFixKitTargets, guardFinishingOps } from "../partKit.js";
+import { autoFixBoundTriples, autoFixRuntimeTypes } from "../featureScriptGeometry.js";
 
 let failures = 0;
 function check(name, actual, expected) {
@@ -167,6 +167,40 @@ check("unitless direction vector untouched",
   autoFixRuntimeTypes("var d = vector(0, 0, 1);").code,
   "var d = vector(0, 0, 1);");
 
+// 7g) dialog ranges: default outside min..max, arithmetic, integer rounding
+check("default below min widens the range",
+  autoFixBoundTriples("isLength(definition.tabYPos, { (inch) : [0, -0.75, 3] } as LengthBoundSpec);").code,
+  "isLength(definition.tabYPos, { (inch) : [-0.75, -0.75, 3] } as LengthBoundSpec);");
+check("arithmetic worked out",
+  autoFixBoundTriples("isLength(definition.holeXPos, { (inch) : [0.1, 1/2, 3*2] } as LengthBoundSpec);").code,
+  "isLength(definition.holeXPos, { (inch) : [0.1, 0.5, 6] } as LengthBoundSpec);");
+check("integer range rounded and widened",
+  autoFixBoundTriples("isInteger(definition.count, { (unitless) : [2, 12, 10] } as IntegerBoundSpec);").code,
+  "isInteger(definition.count, { (unitless) : [2, 12, 12] } as IntegerBoundSpec);");
+check("a correct range is untouched",
+  autoFixBoundTriples("isLength(definition.w, { (inch) : [0.5, 2, 10] } as LengthBoundSpec);").code,
+  "isLength(definition.w, { (inch) : [0.5, 2, 10] } as LengthBoundSpec);");
+check("a range with a parameter is left for the validator",
+  autoFixBoundTriples("isLength(definition.w, { (inch) : [0.5, definition.h, 10] } as LengthBoundSpec);").code,
+  "isLength(definition.w, { (inch) : [0.5, definition.h, 10] } as LengthBoundSpec);");
+
+// 7h) center heights passed as the bottom z
+check("H/2 as bottom -> 0",
+  autoFixCenterZ('kitBox(context, id + "outerWall", skPlane, 0, 0, outerHeight/2, definition.width, definition.depth, outerHeight);').code,
+  'kitBox(context, id + "outerWall", skPlane, 0, 0, 0, definition.width, definition.depth, outerHeight);');
+check("A + H/2 as bottom -> A",
+  autoFixCenterZ('kitBox(context, id + "innerCavity", skPlane, 0, 0, definition.wallThickness + innerH/2, innerW, innerD, innerH);').code,
+  'kitBox(context, id + "innerCavity", skPlane, 0, 0, definition.wallThickness, innerW, innerD, innerH);');
+check("A - H/2 is left alone (often a correct bottom from a center)",
+  autoFixCenterZ('kitCylinder(context, id + "handle", skPlane, 1, 0, handleCenterZ - handleLength / 2, r, handleLength);').code,
+  'kitCylinder(context, id + "handle", skPlane, 1, 0, handleCenterZ - handleLength / 2, r, handleLength);');
+check("cylinder height is the 8th argument",
+  autoFixCenterZ('kitCylinder(context, id + "post", skPlane, 0, 0, postH * 0.5, r, postH);').code,
+  'kitCylinder(context, id + "post", skPlane, 0, 0, 0, r, postH);');
+check("a real bottom z is untouched",
+  autoFixCenterZ('kitBox(context, id + "lid", skPlane, 0, 0, h - 0.02, w, d, t);').code,
+  'kitBox(context, id + "lid", skPlane, 0, 0, h - 0.02, w, d, t);');
+
 // 8) one join of everything at the end of the feature body
 const feature = lines(
   "export const thing = defineFeature(function(context is Context, id is Id, definition is map)",
@@ -193,6 +227,16 @@ const dropped = appendKeepLargest(feature);
 check("fragment removal inside the feature body", dropped.indexOf("dropLoose") > dropped.indexOf("kitBox") && dropped.indexOf("dropLoose") < dropped.indexOf("    });"), true);
 check("fragment removal keeps the largest", dropped.includes("qLargest(qBodyType(qCreatedBy(id, EntityType.BODY), BodyType.SOLID))"), true);
 check("fragment removal added once", appendKeepLargest(dropped), dropped);
+
+// 10) comments with brackets do not move the end of the feature; unused cutters get cut
+const commented = feature.replace('        kitBox(context, id + "main"', '        // 1) Base plate (front\n        kitBox(context, id + "main"');
+const joined = appendAutoMerge(commented);
+check("comment brackets ignored when finding the feature end", joined.indexOf("autoMerge") > joined.indexOf("kitBox") && joined.indexOf("autoMerge") < joined.indexOf("    });"), true);
+const withCutter = commented.replace('        kitBox(context, id + "main", skPlane, 0, 0, 0, 1, 1, 1);', '        kitBox(context, id + "main", skPlane, 0, 0, 0, 1, 1, 1);\n        kitBox(context, id + "backSlotRaw", skPlane, 0, 0, 0.5, 0.2, 2, 0.3);\n        kitCylinder(context, id + "holeBoss", skPlane, 0, 0, 1, 0.2, 0.3);');
+const orphan = autoCutOrphanCutters(withCutter);
+check("an unused cutter is cut from the part", orphan.cutters.join(",") === "backSlotRaw" && orphan.code.includes('qCreatedBy(id + "backSlotRaw", EntityType.BODY)'), true);
+check("a boss named after a hole is not a cutter", !orphan.cutters.includes("holeBoss"), true);
+check("a cutter that is used is left alone", autoCutOrphanCutters(withCutter + '\nkitCut(context, id + "c", id + "main", [id + "backSlotRaw"]);').cutters.length === 0, true);
 
 console.log(failures === 0 ? "\nALL KIT FIX CHECKS PASSED" : `\n${failures} CHECK(S) FAILED`);
 process.exit(failures === 0 ? 0 : 1);
