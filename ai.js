@@ -9,7 +9,7 @@ import { FEATURESCRIPT_PLAN_JSON_SCHEMA, buildPlanSystemPrompt, validatePlan, co
 import { autoAlignSweepProfiles, autoFixBoundTriples, autoCloseOpenProfiles, autoDeclareMissingParams, autoFilterInnerLoops, autoFixQueryFilters, autoFixRevolveAxisAlongNormal, autoFixRuntimeTypes, checkFeatureScriptGeometry } from "./featureScriptGeometry.js";
 import { localBuildFeatureScript } from "./localBuild.js";
 import { autoFixMixedUnits } from "./unitFixer.js";
-import { PART_KIT_PROMPT, appendAutoMerge, appendKeepLargest, autoCutOrphanCutters, autoFixKitTargets, ensurePartKit, guardFinishingOps, resolveKitIds, stripPartKit } from "./partKit.js";
+import { PART_KIT_PROMPT, appendAutoMerge, appendKeepLargest, autoCutOrphanCutters, autoFixCenterZ, autoFixKitTargets, ensurePartKit, guardFinishingOps, resolveKitIds, stripPartKit } from "./partKit.js";
 import { datasetReferenceBlock } from "./datasetReferences.js";
 import { benchcadPart } from "./benchcadParts.js";
 import { headNoun, libraryInfo } from "./deepcadLibrary.js";
@@ -3692,6 +3692,18 @@ function sanitizeFeatureScript(rawCode, opts = {}) {
     }
   } catch {
     // leave as is; the build check reports it
+  }
+
+  // kitBox/kitCylinder given the piece's center height ("h / 2") instead of its bottom.
+  try {
+    const before = code;
+    const result = autoFixCenterZ(code);
+    if (result.fixed) {
+      code = result.code;
+      record("kit_center_z_to_bottom", before, code);
+    }
+  } catch {
+    // leave as is
   }
 
   // Dialog ranges with the default outside min..max, or written as arithmetic ("1/2").

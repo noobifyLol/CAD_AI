@@ -1,6 +1,6 @@
 // Regression test for the part-kit repairs in partKit.js and the translation() rewrite:
 //   node scripts/kit_fix_check.mjs
-import { appendAutoMerge, appendKeepLargest, autoCutOrphanCutters, autoFixKitTargets, guardFinishingOps } from "../partKit.js";
+import { appendAutoMerge, appendKeepLargest, autoCutOrphanCutters, autoFixCenterZ, autoFixKitTargets, guardFinishingOps } from "../partKit.js";
 import { autoFixBoundTriples, autoFixRuntimeTypes } from "../featureScriptGeometry.js";
 
 let failures = 0;
@@ -183,6 +183,23 @@ check("a correct range is untouched",
 check("a range with a parameter is left for the validator",
   autoFixBoundTriples("isLength(definition.w, { (inch) : [0.5, definition.h, 10] } as LengthBoundSpec);").code,
   "isLength(definition.w, { (inch) : [0.5, definition.h, 10] } as LengthBoundSpec);");
+
+// 7h) center heights passed as the bottom z
+check("H/2 as bottom -> 0",
+  autoFixCenterZ('kitBox(context, id + "outerWall", skPlane, 0, 0, outerHeight/2, definition.width, definition.depth, outerHeight);').code,
+  'kitBox(context, id + "outerWall", skPlane, 0, 0, 0, definition.width, definition.depth, outerHeight);');
+check("A + H/2 as bottom -> A",
+  autoFixCenterZ('kitBox(context, id + "innerCavity", skPlane, 0, 0, definition.wallThickness + innerH/2, innerW, innerD, innerH);').code,
+  'kitBox(context, id + "innerCavity", skPlane, 0, 0, definition.wallThickness, innerW, innerD, innerH);');
+check("A - H/2 as bottom -> A - H",
+  autoFixCenterZ('kitBox(context, id + "frontLip", skPlane, 0, 1, outerHeight - lipHeight / 2, w, t, lipHeight);').code,
+  'kitBox(context, id + "frontLip", skPlane, 0, 1, outerHeight - lipHeight, w, t, lipHeight);');
+check("cylinder height is the 8th argument",
+  autoFixCenterZ('kitCylinder(context, id + "post", skPlane, 0, 0, postH * 0.5, r, postH);').code,
+  'kitCylinder(context, id + "post", skPlane, 0, 0, 0, r, postH);');
+check("a real bottom z is untouched",
+  autoFixCenterZ('kitBox(context, id + "lid", skPlane, 0, 0, h - 0.02, w, d, t);').code,
+  'kitBox(context, id + "lid", skPlane, 0, 0, h - 0.02, w, d, t);');
 
 // 8) one join of everything at the end of the feature body
 const feature = lines(

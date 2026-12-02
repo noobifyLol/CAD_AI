@@ -313,6 +313,51 @@ export function appendKeepLargest(source) {
   return `${before}${before.endsWith("\n") ? "" : "\n"}${drop}${text.slice(bodyEnd)}`;
 }
 
+/**
+ * kitBox/kitCylinder take the BOTTOM z, but models often pass the piece's center height,
+ * writing it from the piece's own height: "outerHeight / 2", "wall + innerH / 2", "top - lipH / 2".
+ * That form can only mean the center, so it is turned into the bottom: H/2 -> 0, A + H/2 -> A,
+ * A - H/2 -> A - H (a toothbrush holder's wall and tabs floated half their height up).
+ * Returns { code, fixed }.
+ */
+export function autoFixCenterZ(source) {
+  const text = String(source || "");
+  let out = "";
+  let last = 0;
+  let fixed = 0;
+  const calls = /\bkit(Box|Cylinder)\s*\(\s*context\s*,/g;
+  let match;
+  while ((match = calls.exec(text))) {
+    const open = match.index + match[0].indexOf("(");
+    const parsed = callArguments(text, open);
+    if (!parsed) continue;
+    const { args, end } = parsed;
+    calls.lastIndex = end + 1;
+    const heightIndex = match[1] === "Box" ? 8 : 7;
+    if (args.length !== heightIndex + 1) continue;
+    const squash = s => s.replace(/\s+/g, "");
+    const height = squash(args[heightIndex]);
+    const z = squash(args[5]);
+    if (!height || !/^[\w.()*]+$/.test(height)) continue;
+    const half = [`${height}/2`, `(${height})/2`, `${height}*0.5`, `0.5*${height}`, `${height}/2.0`];
+    let bottom = null;
+    if (half.includes(z)) bottom = "0";
+    else {
+      for (const h of half) {
+        if (z.endsWith(`+${h}`) && z.length > h.length + 1) { bottom = args[5].trim().replace(new RegExp(`\\s*\\+\\s*${h.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").split("").join("\\s*")}\\s*$`), ""); break; }
+        if (z.endsWith(`-${h}`) && z.length > h.length + 1) { bottom = `${args[5].trim().replace(new RegExp(`\\s*-\\s*${h.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").split("").join("\\s*")}\\s*$`), "")} - ${args[heightIndex].trim()}`; break; }
+      }
+    }
+    if (bottom === null || squash(bottom) === z) continue;
+    const next = [...args];
+    next[5] = ` ${bottom}`;
+    out += text.slice(last, open) + `(${next.join(",")})`;
+    last = end + 1;
+    fixed += 1;
+  }
+  return { code: out + text.slice(last), fixed };
+}
+
 // A body named as a cutter: the name ENDS in a cutter word ("backSlotRaw", "hole3", "ventCut"),
 // so "holeBoss" (a boss around a hole) is not one.
 const CUTTER_NAME = /(?:^|[a-z0-9])(?:cut|cutter|tool|hole|slot|pocket|vent|groove|notch|bore|opening|recess|window|keyway)(?:raw)?\d*$|^(?:cut|hole|slot|pocket|vent|groove|notch|bore|opening|recess)(?:raw)?\d*$/i;
