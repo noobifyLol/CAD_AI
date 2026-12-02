@@ -8891,7 +8891,10 @@ function validateFeatureScript(code) {
   }
   if (looksLikeGear && /\bsk(LineSegment|Arc)\s*\(/.test(text) && /\b(isInteger|isLength)\(\s*definition\./.test(text)) {
     const parameterNames = [...isLengthParams];
-    const hardcodedSketch = parameterNames.length > 0 && !parameterNames.some(name => new RegExp(`\\bdefinition\\.${name}\\b`).test(text.split(/skSolve\s*\(/)[0] || text));
+    // Used anywhere after the dialog: the sketch may live in a helper function above the feature.
+    const bodyStart = text.search(/\bprecondition\s*\{/);
+    const bodyText = bodyStart < 0 ? text : text.slice(Math.max(bodyStart, findMatchingBrace(text, text.indexOf("{", bodyStart))));
+    const hardcodedSketch = parameterNames.length > 0 && !parameterNames.some(name => new RegExp(`\\bdefinition\\.${name}\\b`).test(bodyText));
     if (hardcodedSketch) {
       addIssue(0, "Editable result preservation: gear geometry exposes parameters but the tooth sketch is still mostly hardcoded. Tie tooth/body geometry back to definition parameters.", "(global)");
     }
