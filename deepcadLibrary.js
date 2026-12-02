@@ -210,15 +210,27 @@ function featureWordsCovered(prompt, part) {
 }
 
 export function matchLibraryPart(prompt, accept = () => true) {
-  const headMatched = Boolean(headNoun(prompt));
-  for (const candidate of searchLibrary(prompt)) {
+  return matchLibraryParts(prompt, accept, 1)[0] || null;
+}
+
+/** Up to `limit` parts that cover the prompt, best first (the caller test-builds them in turn). */
+export function matchLibraryParts(prompt, accept = () => true, limit = 6) {
+  const head = headNoun(prompt);
+  const headMatched = Boolean(head);
+  // "a candle holder" needs a part described as holding candles: any other holder (a flat plate
+  // with a hole) built fine and was returned for candles, pencils and toothbrushes alike.
+  const kind = head ? kindWord(headPhraseTokens(prompt), head) : null;
+  const found = [];
+  for (const candidate of searchLibrary(prompt, Math.max(12, limit * 4))) {
+    if (kind && !candidate.part.termCounts[kind]) continue;
     // With the object noun already matched (searchLibrary requires it), only the requested
     // geometry features must be described; without it, most of the prompt must be covered.
     if (candidate.coverage < (headMatched ? MIN_HEAD_COVERAGE : MIN_COVERAGE)) break; // sorted by coverage
     if (headMatched && !featureWordsCovered(prompt, candidate.part)) continue;
     const sequence = readSequence(candidate.part);
     if (!accept(sequence)) continue;
-    return { part: candidate.part, sequence, score: candidate.score, coverage: candidate.coverage };
+    found.push({ part: candidate.part, sequence, score: candidate.score, coverage: candidate.coverage });
+    if (found.length >= limit) break;
   }
-  return null;
+  return found;
 }

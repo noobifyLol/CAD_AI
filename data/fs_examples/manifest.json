@@ -10,7 +10,7 @@
     {
       "file": "cylinder_with_bore.fs",
       "title": "Cylinder With Bore",
-      "keywords": ["cylinder", "tube", "bushing", "spacer", "ring", "bore", "sleeve", "standoff", "pipe", "hollow", "shaft", "collar", "magnet"],
+      "keywords": ["cylinder", "tube", "bushing", "spacer", "ring", "bore", "sleeve", "standoff", "pipe", "hollow", "shaft", "collar", "magnet", "hole", "through hole"],
       "operations": ["opExtrude"],
       "lesson": "Concentric circles in one sketch extrude directly into a tube, no boolean needed."
     },
@@ -59,7 +59,7 @@
     {
       "file": "bolt_circle_flange.fs",
       "title": "Bolt Circle Flange",
-      "keywords": ["flange", "bolt circle", "hub", "coupling", "disc", "disk", "wheel", "pattern", "circular", "holes", "gasket", "pulley"],
+      "keywords": ["flange", "bolt circle", "pipe flange", "hub", "coupling", "disc", "disk", "wheel", "pattern", "circular", "holes", "gasket", "pulley"],
       "operations": ["opExtrude", "for loop"],
       "lesson": "Loop with var + trig places bolt holes in the SAME sketch; string ids use the ~ operator."
     },
@@ -188,6 +188,482 @@
       "keywords": ["tv", "television", "monitor", "screen", "display", "stand", "bezel", "ethernet", "port", "cable", "electronics", "upright"],
       "operations": ["kitBox", "kitCylinder", "kitRod", "kitCut", "kitMerge"],
       "lesson": "Upright objects stand along z (height is sizeZ, front faces -y); each kitBox/kitCylinder bottomZ is the bottom of the piece, attached pieces sink 0.05 in into each other, and pockets are cut before the final kitMerge."
+    },
+    {
+      "file": "bowl.fs",
+      "title": "Bowl",
+      "keywords": ["bowl", "dish", "salad", "soup", "mixing", "cereal", "hollow"],
+      "operations": ["turned"],
+      "lesson": "A bowl is one revolved profile: curved outside, offset inside, flat foot."
+    },
+    {
+      "file": "dinner_plate.fs",
+      "title": "Plate",
+      "keywords": ["plate", "dinner plate", "saucer", "dish", "crockery", "round"],
+      "operations": ["turned"],
+      "lesson": "A dinner plate is one revolved profile with a foot ring, a flat well and a raised rim."
+    },
+    {
+      "file": "funnel.fs",
+      "title": "Funnel",
+      "keywords": ["funnel", "hopper", "cone", "spout", "kitchen"],
+      "operations": ["turned"],
+      "lesson": "A funnel is one revolved profile: rim, cone and spout, hollow all the way through."
+    },
+    {
+      "file": "coaster.fs",
+      "title": "Coaster",
+      "keywords": ["coaster", "drink", "cup coaster", "mat"],
+      "operations": ["turned"],
+      "lesson": "A coaster is a disc with a raised rim, a recessed seat and grooves, all in one revolved profile."
+    },
+    {
+      "file": "soap_dish.fs",
+      "title": "Soap Dish",
+      "keywords": ["soap dish", "dish", "soap", "bathroom", "holder", "tray", "drain"],
+      "operations": ["kitBox", "kitCut", "kitMerge"],
+      "lesson": "A tray with drain slots through the floor, ribs to lift the soap and four feet."
+    },
+    {
+      "file": "toothbrush_holder.fs",
+      "title": "Toothbrush Holder",
+      "keywords": ["toothbrush holder", "toothbrush", "holder", "bathroom", "cup"],
+      "operations": ["kitBox", "kitCylinder", "kitCut"],
+      "lesson": "A hollow block whose lid is pierced by a row of holes and which drains through the floor."
+    },
+    {
+      "file": "candle_holder.fs",
+      "title": "Candle Holder",
+      "keywords": ["candle holder", "candlestick", "candle", "holder", "candelabra", "tealight holder", "tealight", "decor"],
+      "operations": ["turned"],
+      "lesson": "A candlestick is one revolved profile: wide foot, knopped stem, drip tray and a socket for the candle."
+    },
+    {
+      "file": "pencil_holder.fs",
+      "title": "Pencil Holder",
+      "keywords": ["pencil holder", "pen holder", "pencil cup", "holder", "desk organizer", "stationery"],
+      "operations": ["kitBox", "kitCut", "kitMerge"],
+      "lesson": "A hollow cup split by crossed dividers, with a base rim."
+    },
+    {
+      "file": "desk_lamp.fs",
+      "title": "Desk Lamp",
+      "keywords": ["lamp", "desk lamp", "light", "table lamp", "shade"],
+      "operations": ["turned", "kitCylinder", "kitRod", "kitMerge"],
+      "lesson": "Weighted base, post, slanted arm and a hollow cone shade, each sunk into the next."
+    },
+    {
+      "file": "clock.fs",
+      "title": "Clock",
+      "keywords": ["clock", "wall clock", "timer", "watch face", "dial"],
+      "operations": ["turned", "kitCylinder", "kitRod", "kitMerge"],
+      "lesson": "A dish-shaped case with raised rim, hour marks patterned around the dial and two hands."
+    },
+    {
+      "file": "spoon.fs",
+      "title": "Spoon",
+      "keywords": ["spoon", "tablespoon", "teaspoon", "cutlery", "ladle", "utensil"],
+      "operations": ["turned", "prism", "kitCylinder", "kitMerge"],
+      "lesson": "A hollow bowl turned about its own axis, joined to a handle that rises and widens toward the end."
+    },
+    {
+      "file": "ladder.fs",
+      "title": "Ladder",
+      "keywords": ["ladder", "step ladder", "stepladder", "rungs", "climbing"],
+      "operations": ["kitBox", "kitRod", "kitMerge"],
+      "lesson": "Two rails with feet, and evenly spaced round rungs that pass through both."
+    },
+    {
+      "file": "desk.fs",
+      "title": "Desk",
+      "keywords": ["desk", "writing desk", "workstation", "office desk", "computer desk"],
+      "operations": ["kitBox", "kitRod", "kitMerge"],
+      "lesson": "Top on a leg frame with a drawer pedestal on one side; drawer fronts are separated by cut lines and have knobs."
+    },
+    {
+      "file": "nightstand.fs",
+      "title": "Nightstand",
+      "keywords": ["nightstand", "bedside table", "night table", "end table", "dresser"],
+      "operations": ["kitBox", "kitRod", "kitMerge"],
+      "lesson": "A cabinet box on four legs with drawer fronts, knobs and an overhanging top."
+    },
+    {
+      "file": "birdhouse.fs",
+      "title": "Birdhouse",
+      "keywords": ["birdhouse", "bird house", "nest box", "nesting box"],
+      "operations": ["prism", "kitRod", "kitCut", "kitMerge"],
+      "lesson": "A hollow body with gable ends, two sloped roof panels, a round horizontal entrance hole and a perch."
+    },
+    {
+      "file": "cube.fs",
+      "title": "Cube",
+      "keywords": ["cube", "dice", "block", "square block", "box"],
+      "operations": ["slab"],
+      "lesson": "A cube with softened vertical corners."
+    },
+    {
+      "file": "cylinder.fs",
+      "title": "Cylinder",
+      "keywords": ["cylinder", "rod", "round bar", "disc", "disk", "puck"],
+      "operations": ["turned"],
+      "lesson": "A cylinder with chamfered rims, as one revolved profile."
+    },
+    {
+      "file": "cone.fs",
+      "title": "Cone",
+      "keywords": ["cone", "conical", "traffic cone", "taper", "frustum"],
+      "operations": ["turned"],
+      "lesson": "A cone on a thin base lip, as one revolved profile ending in a small flat tip."
+    },
+    {
+      "file": "pyramid.fs",
+      "title": "Pyramid",
+      "keywords": ["pyramid", "obelisk", "square pyramid"],
+      "operations": ["prism"],
+      "lesson": "Four sloped faces: lofted as two tapered prisms that intersect, ending in a small flat tip."
+    },
+    {
+      "file": "hex_prism.fs",
+      "title": "Hexagonal Prism",
+      "keywords": ["hexagonal prism", "prism", "hexagon", "hex bar", "polygon"],
+      "operations": ["slab"],
+      "lesson": "A regular polygon outline extruded straight up; the side count is editable."
+    },
+    {
+      "file": "tire.fs",
+      "title": "Tire",
+      "keywords": ["tire", "tyre", "car tire", "rubber"],
+      "operations": ["turned", "kitRod", "kitMerge"],
+      "lesson": "A revolved ring with rounded shoulders and tread grooves, plus cross lugs patterned around the tread."
+    },
+    {
+      "file": "flywheel.fs",
+      "title": "Flywheel",
+      "keywords": ["flywheel", "wheel", "rotor", "inertia wheel", "engine"],
+      "operations": ["turned", "kitCylinder", "kitCut"],
+      "lesson": "Heavy rim, thin web with lightening holes and a hub in one revolved profile, then holes cut on a circle."
+    },
+    {
+      "file": "ball_bearing.fs",
+      "title": "Ball Bearing",
+      "keywords": ["ball bearing", "bearing", "deep groove", "radial bearing", "roller"],
+      "operations": ["turned", "kitMerge"],
+      "lesson": "Inner and outer rings with a raceway groove, balls between them; the balls bite into both races so the model is one solid."
+    },
+    {
+      "file": "crankshaft.fs",
+      "title": "Crankshaft",
+      "keywords": ["crankshaft", "crank", "engine shaft", "throws"],
+      "operations": ["kitBox", "kitCylinder", "kitMerge"],
+      "lesson": "Main journals in line, offset crank pins between pairs of webs with counterweights; each piece overlaps the next."
+    },
+    {
+      "file": "shaft_coupling.fs",
+      "title": "Shaft Coupling",
+      "keywords": ["shaft coupling", "coupling", "coupler", "clamp coupling", "motor coupler"],
+      "operations": ["turned", "kitBox", "kitRod", "kitCut"],
+      "lesson": "A sleeve bored for two shaft sizes, with chamfered rims, a clamp slit at each end, set screw holes and a center relief groove."
+    },
+    {
+      "file": "chain_sprocket.fs",
+      "title": "Chain Sprocket",
+      "keywords": ["chain sprocket", "sprocket", "bike sprocket", "roller chain"],
+      "operations": ["turned", "kitCylinder", "kitCut"],
+      "lesson": "A disc whose rim is cut by one round roller seat per tooth, with a hub, bore and lightening holes."
+    },
+    {
+      "file": "rack_gear.fs",
+      "title": "Rack Gear",
+      "keywords": ["rack gear", "rack", "gear rack", "linear gear", "rack and pinion"],
+      "operations": ["prism", "kitRod", "kitCut"],
+      "lesson": "A bar whose top edge carries straight-sided rack teeth (20 degree flanks), plus mounting holes."
+    },
+    {
+      "file": "bevel_gear.fs",
+      "title": "Bevel Gear",
+      "keywords": ["bevel gear", "bevel", "miter gear", "mitre gear", "conical gear"],
+      "operations": ["turned", "kitRod", "kitCut"],
+      "lesson": "A conical blank; each tooth gap is cut by a cone-shaped cutter that tapers toward the cone's tip. Straight teeth, for models and layout."
+    },
+    {
+      "file": "timing_pulley.fs",
+      "title": "Timing Pulley",
+      "keywords": ["timing pulley", "belt pulley", "toothed pulley", "gt2", "timing belt"],
+      "operations": ["turned", "kitCylinder", "kitRod", "kitCut"],
+      "lesson": "A toothed cylinder between two belt flanges, on a hub with a bore and a set screw hole."
+    },
+    {
+      "file": "v_pulley.fs",
+      "title": "V Belt Pulley",
+      "keywords": ["v belt pulley", "v pulley", "belt pulley", "sheave", "pulley"],
+      "operations": ["turned", "kitBox", "kitCylinder", "kitCut"],
+      "lesson": "One revolved profile with a V groove, thin web and hub, plus web holes and a keyway."
+    },
+    {
+      "file": "wood_screw.fs",
+      "title": "Wood Screw",
+      "keywords": ["wood screw", "screw", "drywall screw", "self tapping", "fastener"],
+      "operations": ["turned", "kitBox", "kitCut"],
+      "lesson": "One revolved profile: countersunk head, plain shank, ring-shaped thread ridges and a point, with a cross recess cut in the head."
+    },
+    {
+      "file": "set_screw.fs",
+      "title": "Set Screw",
+      "keywords": ["set screw", "grub screw", "headless screw"],
+      "operations": ["turned", "slab", "kitCut"],
+      "lesson": "A headless screw: revolved thread ridges, a cup point and a hex socket cut in the top."
+    },
+    {
+      "file": "thumb_screw.fs",
+      "title": "Thumb Screw",
+      "keywords": ["thumb screw", "thumbscrew", "knurled screw", "hand screw"],
+      "operations": ["turned", "kitCylinder", "kitCut"],
+      "lesson": "A wide head with grip flutes cut around it, a collar and a threaded shank as one revolved profile."
+    },
+    {
+      "file": "eye_bolt.fs",
+      "title": "Eye Bolt",
+      "keywords": ["eye bolt", "eyebolt", "lifting eye", "ring bolt"],
+      "operations": ["turned", "kitRod", "kitCut", "kitMerge"],
+      "lesson": "A ring standing upright on a collar and a threaded shank."
+    },
+    {
+      "file": "gusset_plate.fs",
+      "title": "Gusset Plate",
+      "keywords": ["gusset plate", "gusset", "corner brace", "corner bracket", "brace", "reinforcement"],
+      "operations": ["prism", "kitCylinder", "kitRod", "kitCut", "kitMerge"],
+      "lesson": "Two perpendicular flanges with bolt holes, braced by a triangular web between them."
+    },
+    {
+      "file": "corner_brace.fs",
+      "title": "Corner Brace",
+      "keywords": ["corner brace", "angle brace", "shelf brace", "diagonal brace"],
+      "operations": ["prism", "kitCylinder", "kitRod", "kitCut", "kitMerge"],
+      "lesson": "Two screw plates at a right angle joined by a slanted strut."
+    },
+    {
+      "file": "motor_mount.fs",
+      "title": "Motor Mount",
+      "keywords": ["motor mount", "nema mount", "stepper mount", "engine mount", "mount"],
+      "operations": ["prism", "kitBox", "kitRod", "kitCut", "kitMerge"],
+      "lesson": "L plate with a pilot bore and four motor holes in the upright, slotted base holes and two triangular gussets."
+    },
+    {
+      "file": "wall_mount.fs",
+      "title": "Wall Mount",
+      "keywords": ["wall mount", "mount", "wall bracket", "tv mount", "wall holder", "arm mount"],
+      "operations": ["turned", "kitBox", "kitCylinder", "kitRod", "kitCut", "kitMerge"],
+      "lesson": "Wall plate with four countersunk holes, a support arm with a brace underneath and a pivot ring at the end."
+    },
+    {
+      "file": "t_bracket.fs",
+      "title": "T Bracket",
+      "keywords": ["t bracket", "tee bracket", "t plate", "flat t"],
+      "operations": ["slab", "kitCylinder", "kitCut"],
+      "lesson": "A flat T outline extruded once, with screw holes along the bar and the stem."
+    },
+    {
+      "file": "hose_barb.fs",
+      "title": "Hose Barb",
+      "keywords": ["hose barb", "barb fitting", "hose fitting", "barbed connector", "hose connector"],
+      "operations": ["turned", "kitRod", "kitCut"],
+      "lesson": "One revolved profile: hex-side collar, sawtooth barbs and a bore right through."
+    },
+    {
+      "file": "pipe_reducer.fs",
+      "title": "Pipe Reducer",
+      "keywords": ["reducer", "pipe reducer", "concentric reducer", "adapter", "coupling"],
+      "operations": ["turned"],
+      "lesson": "One revolved profile: a wide socket, a tapered transition and a narrow socket, hollow all the way through."
+    },
+    {
+      "file": "pipe_tee.fs",
+      "title": "Pipe Tee",
+      "keywords": ["pipe tee", "tee", "t fitting", "pipe fitting", "tee fitting"],
+      "operations": ["kitCylinder", "kitRod", "kitCut", "kitMerge"],
+      "lesson": "Two crossing hollow pipes with a raised collar at each of the three ends."
+    },
+    {
+      "file": "valve_handle.fs",
+      "title": "Valve Handle",
+      "keywords": ["valve handle", "handwheel", "hand wheel", "valve wheel", "faucet handle"],
+      "operations": ["turned", "kitBox", "kitCylinder", "kitRod", "kitCut", "kitMerge"],
+      "lesson": "A round rim with spokes into a hub that has a square socket."
+    },
+    {
+      "file": "keyboard.fs",
+      "title": "Keyboard",
+      "keywords": ["keyboard", "computer keyboard", "keys", "typing"],
+      "operations": ["prism", "kitBox", "kitMerge"],
+      "lesson": "A wedge-shaped case, rows of separate key caps in loops, a space bar and feet."
+    },
+    {
+      "file": "computer_mouse.fs",
+      "title": "Computer Mouse",
+      "keywords": ["computer mouse", "mouse", "pointing device"],
+      "operations": ["prism", "slab", "kitBox", "kitRod"],
+      "lesson": "A body outline extruded up and rounded by a second side profile, split buttons, a scroll wheel and a cable stub."
+    },
+    {
+      "file": "speaker.fs",
+      "title": "Speaker",
+      "keywords": ["speaker", "loudspeaker", "bookshelf speaker", "subwoofer", "audio"],
+      "operations": ["turned", "kitBox", "kitCylinder", "kitRod", "kitCut", "kitMerge"],
+      "lesson": "A cabinet with a woofer and a tweeter (recess, cone, dust cap and surround ring), a bass port and feet."
+    },
+    {
+      "file": "pi_case.fs",
+      "title": "Raspberry Pi Case",
+      "keywords": ["raspberry pi case", "pi case", "case", "electronics case", "project box", "single board computer"],
+      "operations": ["kitBox", "kitCylinder", "kitRod", "kitCut", "kitMerge"],
+      "lesson": "A hollow tray with standoffs at the board's four holes, port openings in two walls and vent slots in the floor."
+    },
+    {
+      "file": "remote_control.fs",
+      "title": "Remote Control",
+      "keywords": ["remote control", "remote", "tv remote", "controller", "control"],
+      "operations": ["slab", "kitBox", "kitCylinder", "kitMerge"],
+      "lesson": "A rounded bar with a grid of buttons, a round navigation pad, a power button and an infrared window."
+    },
+    {
+      "file": "router.fs",
+      "title": "WiFi Router",
+      "keywords": ["router", "wifi router", "wireless router", "modem", "network"],
+      "operations": ["kitBox", "kitCylinder", "kitRod", "kitCut", "kitMerge"],
+      "lesson": "A low box with antennas on hinges, a row of port openings in the back, vent slots on top and status lights."
+    },
+    {
+      "file": "laptop_stand.fs",
+      "title": "Laptop Stand",
+      "keywords": ["laptop stand", "notebook stand", "stand", "laptop riser"],
+      "operations": ["prism", "kitBox", "kitCut", "kitMerge"],
+      "lesson": "Two side frames with slanted top rails and front stops, joined by cross bars."
+    },
+    {
+      "file": "headphone_stand.fs",
+      "title": "Headphone Stand",
+      "keywords": ["headphone stand", "headset stand", "headphone holder", "headphone hanger"],
+      "operations": ["turned", "kitBox", "kitRod", "kitCut", "kitMerge"],
+      "lesson": "A weighted base, a post and a curved saddle on top made from a ring segment with raised edges."
+    },
+    {
+      "file": "toolbox.fs",
+      "title": "Toolbox",
+      "keywords": ["toolbox", "tool box", "tool caddy", "tote", "carrier"],
+      "operations": ["prism", "kitBox", "kitRod", "kitCut", "kitMerge"],
+      "lesson": "An open hollow box with a divider wall, raised end panels and a round carry bar through both ends."
+    },
+    {
+      "file": "padlock.fs",
+      "title": "Padlock",
+      "keywords": ["padlock", "lock", "security lock", "combination lock"],
+      "operations": ["prism", "kitBox", "kitRod", "kitCut", "kitMerge"],
+      "lesson": "A chamfered body with a keyhole, and a U shackle made of two legs and a half ring."
+    },
+    {
+      "file": "pliers.fs",
+      "title": "Pliers",
+      "keywords": ["pliers", "plier", "needle nose pliers", "pincers", "combination pliers"],
+      "operations": ["slab", "kitCylinder", "kitMerge"],
+      "lesson": "Two handles flaring from a round pivot into two tapered jaws with a gap and a row of grip teeth between them."
+    },
+    {
+      "file": "hammer.fs",
+      "title": "Hammer",
+      "keywords": ["hammer", "claw hammer", "mallet", "tool"],
+      "operations": ["turned", "prism", "kitBox", "kitRod", "kitCut", "kitMerge"],
+      "lesson": "A handle widening to a grip, a head block with a round face on a neck, and a split claw at the back."
+    },
+    {
+      "file": "wrench.fs",
+      "title": "Wrench",
+      "keywords": ["wrench", "spanner", "combination wrench", "open end wrench"],
+      "operations": ["slab", "kitBox", "kitCylinder", "kitCut", "kitMerge"],
+      "lesson": "A flat bar with an open jaw at one end, a ring with a hex opening at the other and a recessed panel along the handle."
+    },
+    {
+      "file": "ruler.fs",
+      "title": "Ruler",
+      "keywords": ["ruler", "measuring stick", "scale ruler", "straight edge"],
+      "operations": ["prism", "kitBox", "kitCylinder", "kitCut", "kitMerge"],
+      "lesson": "A bar with a slanted reading edge, raised tick marks (longer at each inch) and a hanging hole."
+    },
+    {
+      "file": "door_knob.fs",
+      "title": "Door Knob",
+      "keywords": ["door knob", "doorknob", "knob", "round knob", "cabinet knob"],
+      "operations": ["turned", "kitBox", "kitCylinder", "kitCut", "kitMerge"],
+      "lesson": "Rosette, neck and rounded knob as one revolved profile, with screw holes in the rosette and a spindle."
+    },
+    {
+      "file": "house_key.fs",
+      "title": "Key",
+      "keywords": ["key", "house key", "door key", "lock key"],
+      "operations": ["slab", "kitBox", "kitCylinder", "kitCut", "kitMerge"],
+      "lesson": "A round bow with a ring hole, a grooved blade and a row of V cuts along its edge."
+    },
+    {
+      "file": "rocket.fs",
+      "title": "Rocket",
+      "keywords": ["rocket", "space rocket", "missile", "model rocket", "spaceship"],
+      "operations": ["turned", "prism", "kitRod", "kitCut", "kitMerge"],
+      "lesson": "Body, nose cone and engine bell as one revolved profile, with slanted fins patterned around the base."
+    },
+    {
+      "file": "airplane.fs",
+      "title": "Airplane",
+      "keywords": ["airplane", "plane", "aircraft", "jet", "aeroplane"],
+      "operations": ["turned", "prism", "slab", "kitRod", "kitMerge"],
+      "lesson": "A revolved fuselage lying along y, swept wings, a tail plane and fin, and engine pods under the wings."
+    },
+    {
+      "file": "boat_hull.fs",
+      "title": "Boat Hull",
+      "keywords": ["boat hull", "hull", "boat", "ship", "rowboat", "canoe"],
+      "operations": ["prism", "slab", "kitBox"],
+      "lesson": "A pointed plan outline intersected with a V-bottom cross section, hollowed, with bench seats."
+    },
+    {
+      "file": "car.fs",
+      "title": "Car",
+      "keywords": ["car", "automobile", "toy car", "sedan", "vehicle"],
+      "operations": ["prism", "kitBox", "kitRod", "kitCut", "kitMerge"],
+      "lesson": "A side profile extruded across the width, with recessed windows, four wheels with hubs, bumpers and lights."
+    },
+    {
+      "file": "brake_disc.fs",
+      "title": "Brake Disc",
+      "keywords": ["brake disc", "brake rotor", "disc brake", "rotor", "disk"],
+      "operations": ["turned", "kitCylinder", "kitCut"],
+      "lesson": "A hat section and friction ring as one revolved profile, with bolt holes, a center bore and rows of vent holes."
+    },
+    {
+      "file": "piston.fs",
+      "title": "Piston",
+      "keywords": ["piston", "engine piston", "cylinder piston"],
+      "operations": ["turned", "kitCylinder", "kitRod", "kitCut", "kitMerge"],
+      "lesson": "A hollow skirt with three ring grooves as one revolved profile, valve pockets in the crown and a wrist pin bore."
+    },
+    {
+      "file": "lidded_box.fs",
+      "title": "Enclosure",
+      "keywords": ["enclosure", "box with lid", "enclosure with a lid", "housing", "project enclosure", "lidded box"],
+      "operations": ["kitBox", "kitCylinder", "kitRod", "kitCut", "kitMerge"],
+      "lesson": "A hollow base with screw posts, and a lid lifted open on two hinge barrels so both can be seen in one solid."
+    },
+    {
+      "file": "heat_sink.fs",
+      "title": "Heat Sink",
+      "keywords": ["heat sink", "heatsink", "cooler", "fins", "cooling"],
+      "operations": ["prism", "kitBox", "kitCylinder", "kitCut", "kitMerge"],
+      "lesson": "A base plate with a row of thin fins and four corner mounting holes; the fin count is editable."
+    },
+    {
+      "file": "flower_pot.fs",
+      "title": "Flower Pot",
+      "keywords": ["flower pot", "planter", "plant pot", "pot"],
+      "operations": ["turned", "kitMerge"],
+      "lesson": "A tapered pot with a rolled rim and a drain hole as one revolved profile, on a shallow saucer."
     }
   ]
 }

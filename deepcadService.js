@@ -11,8 +11,8 @@
 import { compileCadSequenceToFeatureScript } from "./deepcadCompiler.js";
 import { isOnshapeConfigured, testCompileFeatureScript } from "./onshapeClient.js";
 import { simulateFeatureScript, simulatorStatus } from "./simulatorClient.js";
-import { validateFeatureScriptStrict } from "./ai.js";
-import { libraryInfo, matchLibraryPart } from "./deepcadLibrary.js";
+import { namesSeveralParts, validateFeatureScriptStrict } from "./ai.js";
+import { libraryInfo, matchLibraryParts } from "./deepcadLibrary.js";
 import { localBuildFeatureScript } from "./localBuild.js";
 
 const MODEL_URL = String(process.env.DEEPCAD_MODEL_URL || "").trim().replace(/\/+$/, "");
@@ -136,15 +136,29 @@ export async function generateFromLibrary(prompt, { sizeInches = null, featureLa
   // "headphone stand" came back as three loose parts), and take a multi-piece one only if
   // nothing else fits.
   const newBodies = sequence => (sequence?.steps || []).filter(step => step.extrude?.operation === "new").length;
-  const match = matchLibraryPart(text, sequence => newBodies(sequence) <= 1 && fits(sequence)) || matchLibraryPart(text, fits);
-  if (!match) return null;
+  // One-piece designs first, then the rest; each is test-built in turn until one is sound.
+  const seen = new Set();
+  const matches = [...matchLibraryParts(text, sequence => newBodies(sequence) <= 1 && fits(sequence)), ...matchLibraryParts(text, fits)]
+    .filter(match => !seen.has(match.part.uid) && seen.add(match.part.uid));
+  for (const match of matches) {
+    const result = await buildLibraryMatch(text, match, { sizeInches, featureLabel, started });
+    if (result) return result;
+  }
+  return null;
+}
+
+// One library candidate, compiled and test-built; null unless it builds as a single sound piece.
+// (13 % of the library is several loose solids, and parts that failed the build used to pass.)
+async function buildLibraryMatch(text, match, { sizeInches, featureLabel, started }) {
   const size = Number(sizeInches) > 0 ? Number(sizeInches) : parseOverallSizeInches(text);
   const label = featureLabel || labelFromPrompt(text);
   const compiled = compileCadSequenceToFeatureScript(match.sequence, { sizeInches: size, featureLabel: label, featureName: "deepcadPart" });
   if (!compiled.ok) return null;
   const verification = await verifyFeatureScript(compiled.code);
-  if (verification.verdict === "static_errors" || verification.verdict === "fails_in_onshape") return null;
-  const warnings = [...compiled.warnings, `Closest real DeepCAD part: "${match.part.name.slice(0, 160)}".`];
+  if (verification.verdict === "static_errors" || verification.verdict.startsWith("fails_")) return null;
+  const pieces = verification.local?.metrics?.bodies ?? verification.simulation?.parts?.length ?? 1;
+  if (pieces > 1 && !namesSeveralParts(text)) return null;
+  const warnings = [`Closest real DeepCAD part: "${match.part.name.slice(0, 160)}". It was not designed for this request.`, ...compiled.warnings];
   if (!size) warnings.push(`No size in the prompt; the part defaults to ${compiled.stats.defaultSizeInches} in across. Change "Overall Size" in the feature dialog.`);
   return {
     code: compiled.code,

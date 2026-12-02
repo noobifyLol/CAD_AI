@@ -21,6 +21,11 @@ function load() {
   try {
     const file = fileURLToPath(new URL("./data/benchcad_fs.json.gz", import.meta.url));
     library = existsSync(file) ? JSON.parse(gunzipSync(readFileSync(file)).toString("utf8")).parts || [] : [];
+    // In the dataset the ball knob's stem ends exactly at the ball's pole: they touch in one
+    // point and come out as two pieces. Let the stem run to the ball's center.
+    for (const part of library) {
+      if (part.family === "ball_knob") part.code = part.code.replace(/("topCenter" : )vector\([^)]*\)( \* u)/, "$1vector(0, 0, 0)$2");
+    }
   } catch {
     library = [];
   }
@@ -47,7 +52,7 @@ function words(text) {
  * The most detailed variant (most operations) of the best family is used.
  */
 export function benchcadPart(prompt) {
-  const text = String(prompt || "");
+  const text = String(prompt || "").replace(/\b(drawer|cabinet) pulls?\b/gi, "pull handle");
   if (/\d/.test(text)) return null; // sizes or counts asked for: build them exactly instead
   const asked = words(text).filter(w => !FILLER.has(w));
   if (!asked.length || asked.length > 4) return null;

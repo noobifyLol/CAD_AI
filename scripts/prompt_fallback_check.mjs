@@ -34,7 +34,9 @@ expectExample('Create a hex nut 1 inch across flats', 'Hex Nut', { acrossFlats: 
 expectExample('a wheel with 8 spokes, 6 inch diameter', 'Wheel With Spokes', { spokeCount: 8, rimRadius: 3, hubRadius: 0.6 });
 expectExample('a 4 x 2 inch plate with 4 mounting holes, 0.25 thick', 'Plate With Mounting Holes', { width: 4, height: 2, thickness: 0.25 });
 expectExample('M10 hex bolt 40 mm long', 'Hex Bolt', { shaftRadius: 0.19685, shaftLength: 1.5748 });
-expectExample('a cylinder 2 inch diameter 3 inch tall', 'Cylinder With Bore', { outerRadius: 1, height: 3 });
+// A plain cylinder now has its own example (no bore); a cylinder with a hole still gets Cylinder With Bore.
+expectExample('a cylinder with a hole', 'Cylinder With Bore');
+expectExample('a cylinder 2 inch diameter 3 inch tall', 'Cylinder', { radius: 1, height: 3 });
 expectExample('a box 50mm x 30mm x 20mm', 'Open Top Box', { width: 1.9685, depth: 1.1811, height: 0.7874 });
 expectExample('an L bracket 3 inch tall', 'L Bracket With Fillet', { legHeight: 3 });
 expectExample('a washer with 1 inch outer diameter and 0.5 inch hole', 'Flat Washer', { outerRadius: 0.5, holeRadius: 0.25, thickness: (t) => t < 0.2 });

@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, readdirSync, writeFileSync, mkdirSync } from "node:fs";
-import { applyPromptToExample, promptDimsFallback, promptFeatureNames } from "./promptDimensions.js";
+import { applyPromptToExample, parsePromptMeasurements, promptDimsFallback, promptFeatureNames } from "./promptDimensions.js";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import Groq from "groq-sdk";
@@ -349,6 +349,19 @@ export function plainCuratedExample(prompt) {
   const singular = w => (w.length > 3 && w.endsWith("s") && !w.endsWith("ss") ? w.slice(0, -1) : w);
   const last = asked[asked.length - 1];
   if (EXAMPLE_PRIMITIVES.has(last) || EXAMPLE_PRIMITIVES.has(singular(last))) return null;
+  // The whole request is one of an example's keywords ("a bedside table", "a rowboat", "a sedan").
+  // Tried first with filler words kept, so "a wood screw" is the wood screw, not any screw.
+  const bare = text.replace(/[^a-z\s-]/g, " ").split(/\s+/)
+    .filter(w => w && !/^(a|an|the|one|some|me|my|please|make|create|design|model|draw|generate|build|give|need|want|i|can|you|could|would|like)$/.test(w));
+  // Only examples whose keywords name what they are (first keyword = the title's object); others
+  // list how they are built ("assembly, union, robot, table").
+  const namedExamples = loadFsExampleLibrary().filter(example => example.title.toLowerCase().includes(String(example.keywords[0] || "").toLowerCase()));
+  for (const phrase of [bare.join(" "), asked.join(" "), asked.map(singular).join(" ")]) {
+    const hits = namedExamples.filter(example => example.keywords.some(k => k.toLowerCase() === phrase));
+    // "a screw": the example called a screw before one that only lists screw as a keyword.
+    const named = hits.find(example => example.title.toLowerCase().includes(phrase)) || hits[0];
+    if (named) return named;
+  }
   let best = null;
   for (const example of loadFsExampleLibrary()) {
     const titleWords = example.title.toLowerCase().split(/[\s-]+/);
@@ -6467,6 +6480,50 @@ function datasetLabel() {
   return parts ? `the ${parts.toLocaleString("en-US")}-part dataset` : "the CAD part dataset";
 }
 
+// "a bevel gear" must not come back as a spur gear labelled Bevel Gear.
+const NOT_A_PLAIN_SPUR_GEAR = /\b(racks?|worms?|bevel|helical|herringbone|planetary|internal|ring gear|pairs?|two gears|gear ?(box|train|set)|ratchet|sprocket)\b/i;
+
+// Same word give or take one typo ("candel" / "candle").
+function closeSpelling(a, b) {
+  if (a === b) return true;
+  if (Math.min(a.length, b.length) < 4 || Math.abs(a.length - b.length) > 1) return false;
+  let i = 0;
+  while (i < a.length && a[i] === b[i]) i += 1;
+  const rest = (x, y) => a.slice(x) === b.slice(y);
+  return rest(i + 1, i + 1) || rest(i + 1, i) || rest(i, i + 1) || (a[i] === b[i + 1] && a[i + 1] === b[i] && rest(i + 2, i + 2));
+}
+
+// The word in front of the object must fit the example too: a U bracket is not the L bracket,
+// a bed frame is not the picture frame, a key shaft is not the stepped shaft. Sizes, units and
+// filler words ("a", "coffee", "small") do not count.
+function kindWordClash(prompt, title) {
+  const example = loadFsExampleLibrary().find(entry => entry.title === title);
+  const head = promptObjectNoun(prompt);
+  if (!example || !head) return false;
+  const words = String(prompt || "").toLowerCase()
+    .split(/\b(?:with|for|that|which|having|where|made|in|on|at|of|and|featuring|consisting)\b/)[0]
+    .split(/[^a-z0-9]+/).filter(Boolean);
+  const singular = w => (w.length > 3 && w.endsWith("s") && !w.endsWith("ss") ? w.slice(0, -1) : w);
+  const at = words.findLastIndex(w => w === head || singular(w) === head);
+  const before = at > 0 ? words[at - 1] : null;
+  if (!before || /\d/.test(before) || EXAMPLE_FILLER.has(before)) return false;
+  if (/^(x|by|mm|cm|inch|inches|in|ft|wide|tall|long|thick|high|deep|diameter|dia|across|flats|od|id|size|sized|big|small|large|tiny|huge)$/.test(before)) return false;
+  const keywords = example.keywords.map(k => k.toLowerCase());
+  const vocab = [...new Set([...title.toLowerCase().split(/[\s-]+/), ...keywords, ...keywords.flatMap(k => k.split(/[\s-]+/))])];
+  return !vocab.some(word => closeSpelling(word, before) || closeSpelling(word, singular(before)));
+}
+
+// The hand-checked example for the same kind of object, ahead of the dataset: the dataset's
+// closest match is often a different thing. Not when the prompt counts something (4 holes) that
+// the example has no setting for; a dataset part with that many may fit better.
+function curatedFallback(prompt, dims) {
+  const result = buildGuaranteedFeatureScript(prompt, dims);
+  if (result?.generationMode !== "guaranteed_curated_example") return null;
+  if (kindWordClash(prompt, result.featureLabel)) return null;
+  const counted = parsePromptMeasurements(prompt).counts.length > 0;
+  return counted && !/\bisInteger\s*\(/.test(result.code) ? null : result;
+}
+
 async function datasetLibraryFallback(prompt) {
   reportProgress(`Looking for the closest real part in ${datasetLabel()}`);
   try {
@@ -6494,8 +6551,8 @@ async function datasetLibraryFallback(prompt) {
 // (score 4; one word scores under 3) and the same kind of object, with the prompt's sizes put
 // into its dialog when that still validates. null when nothing matches that well.
 export function strongCuratedExample(prompt, dims) {
-  if (dims?.shape === "GEAR_SPUR") return null;
-  const [example] = selectFsExamplesForPrompt(prompt, dims, 1, 4).filter(candidate => sameObjectKind(prompt, candidate.title));
+  if (dims?.shape === "GEAR_SPUR" && !NOT_A_PLAIN_SPUR_GEAR.test(prompt)) return null;
+  const [example] = selectFsExamplesForPrompt(prompt, dims, 8, 4).filter(candidate => sameObjectKind(prompt, candidate.title));
   if (!example) return null;
   const customized = applyPromptToExample(example.content, prompt);
   const useCustomized = customized.applied.length > 0 && validateFeatureScriptStrict(customized.code).ok;
@@ -6514,7 +6571,7 @@ export function buildGuaranteedFeatureScript(prompt, dims, learningContext = {},
   // an inferred-shape-only match (score 1) is too weak to substitute a whole design.
   // The example must be the same kind of object (2026-10-22 batch: "cable clip" returned the
   // pen-with-clip example, "soap dish" a mounting plate, "bottle cap" a bottle).
-  const matchedExamples = dims?.shape === "GEAR_SPUR" ? [] : selectFsExamplesForPrompt(prompt, dims, 1, 2)
+  const matchedExamples = dims?.shape === "GEAR_SPUR" && !NOT_A_PLAIN_SPUR_GEAR.test(prompt) ? [] : selectFsExamplesForPrompt(prompt, dims, 8, 2)
     .filter(example => sameObjectKind(prompt, example.title));
   if (matchedExamples.length) {
     const example = matchedExamples[0];
@@ -7964,7 +8021,11 @@ export async function generateFeatureScript(prompt, options = {}) {
   // A prompt that simply names a standard part (hex nut, pipe flange, pillow block, chair, ...)
   // gets the verified BenchCAD part: converted from its CadQuery program and checked against
   // CadQuery's own volume. Exact geometry, no AI call.
-  const standardPart = benchcadPart(prompt);
+  // An example called exactly what was asked ("a piston", "a key", "a plate") comes before a
+  // standard part that merely shares the word (a parallel key, a keyhole plate).
+  const namesake = plainCuratedExample(prompt);
+  const exactNamesake = namesake && namesake.title.toLowerCase().split(/[\s-]+/).every(word => new RegExp("\\b" + word + "s?\\b", "i").test(prompt));
+  const standardPart = exactNamesake ? null : benchcadPart(prompt);
   if (standardPart) {
     console.log(`[AI] Standard part: ${standardPart.family} (${standardPart.variant})`);
     reportProgress(`Found the exact standard part: ${standardPart.label}`);
@@ -8010,7 +8071,7 @@ export async function generateFeatureScript(prompt, options = {}) {
   // A plain spur gear: the involute gear generator is exact (teeth count, pitch radius, bore,
   // face width, keyway all editable) and verified in the simulator sweep; the AI only ever
   // produced worse gears, slowly (a 24-tooth gear request ran past five minutes).
-  if (dims.shape === "GEAR_SPUR" && !/\b(racks?|worms?|bevel|helical|herringbone|planetary|internal|ring gear|pairs?|two gears|gear ?(box|train|set)|ratchet|sprocket)\b/i.test(prompt)) {
+  if (dims.shape === "GEAR_SPUR" && !NOT_A_PLAIN_SPUR_GEAR.test(prompt)) {
     console.log("[AI] Spur gear: using the involute gear generator");
     reportProgress("Building an involute spur gear");
     const gear = buildGearTemplateResult(prompt, dims, learningContext, buildChatbotRetrievalBundle(prompt, dims, learningContext), []);
@@ -8178,7 +8239,7 @@ export async function generateFeatureScript(prompt, options = {}) {
       selectedCode = "";
     }
 
-    if ((!selectedCode || repairSummary.fatalIssues.length) && dims.shape === "GEAR_SPUR" && canUseTemplateFallback(dims)) {
+    if ((!selectedCode || repairSummary.fatalIssues.length) && dims.shape === "GEAR_SPUR" && !NOT_A_PLAIN_SPUR_GEAR.test(prompt) && canUseTemplateFallback(dims)) {
       return buildGearTemplateResult(prompt, dims, learningContext, retrieval, [
         "Used the retained spur gear fallback because AI-generated gear candidates were not compile-safe.",
       ]);
@@ -8257,7 +8318,7 @@ export async function generateFeatureScript(prompt, options = {}) {
     if (shouldForceGuaranteedResult) {
       // Real CAD data before hand-written templates: the closest part from the downloaded
       // DeepCAD/Text2CAD dataset, already test-built by the local checkers.
-      const guaranteedResult = (await datasetLibraryFallback(prompt)) || buildGuaranteedFeatureScript(prompt, dims, learningContext, retrieval);
+      const guaranteedResult = curatedFallback(prompt, dims) || (await datasetLibraryFallback(prompt)) || buildGuaranteedFeatureScript(prompt, dims, learningContext, retrieval);
       if (guaranteedResult?.code) {
         selectedCode = guaranteedResult.code;
         selectedFeatureName = guaranteedResult.featureName || selectedFeatureName;
@@ -8395,7 +8456,7 @@ candidateScores: bestCandidate ? [{
   } catch (err) {
     console.error("[AI] Chatbot generation failed.", err?.message || String(err));
     const retrieval = buildChatbotRetrievalBundle(prompt, dims, learningContext);
-    if (dims.shape === "GEAR_SPUR" && canUseTemplateFallback(dims)) {
+    if (dims.shape === "GEAR_SPUR" && !NOT_A_PLAIN_SPUR_GEAR.test(prompt) && canUseTemplateFallback(dims)) {
       return buildGearTemplateResult(prompt, dims, learningContext, retrieval, [
         `Main chatbot generation failed: ${String(err?.message || "unknown").slice(0, 100)}`,
       ]);
@@ -8426,7 +8487,7 @@ candidateScores: bestCandidate ? [{
     if (!recoveryCode) {
       console.warn("[AI] AI recovery produced no compile-safe code; using the guaranteed deterministic fallback.");
       try {
-        const guaranteed = (await datasetLibraryFallback(prompt)) || buildGuaranteedFeatureScript(prompt, dims, learningContext, retrieval);
+        const guaranteed = curatedFallback(prompt, dims) || (await datasetLibraryFallback(prompt)) || buildGuaranteedFeatureScript(prompt, dims, learningContext, retrieval);
         return {
           ...guaranteed,
           warnings: [

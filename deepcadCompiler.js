@@ -300,6 +300,20 @@ function curvePoints(curve) {
   return curve.type === "arc" ? [curve.start, curve.mid, curve.end] : [curve.start, curve.end];
 }
 
+// What a curve still is once its points are rounded to the printed precision: a line or arc whose
+// ends coincide is nothing, and an arc whose points are in a row is a line. Onshape rejects both
+// as written ("zero length", "collinear"), and 5 of 1500 sampled parts failed on them.
+function printedKind(curve, k) {
+  if (curve.type !== "line" && curve.type !== "arc") return curve.type;
+  const at = point => point.map(value => Number(fmt(Number(value) * k)));
+  const [s, e] = [at(curve.start), at(curve.end)];
+  if (s[0] === e[0] && s[1] === e[1]) return "nothing";
+  if (curve.type === "line") return "line";
+  const m = at(curve.mid);
+  const twiceArea = Math.abs((m[0] - s[0]) * (e[1] - s[1]) - (m[1] - s[1]) * (e[0] - s[0]));
+  return twiceArea <= 2e-6 * Math.hypot(e[0] - s[0], e[1] - s[1]) ? "line" : "arc";
+}
+
 function frameFor(plane) {
   const normal = unit(toNumbers(plane.normal));
   const rawX = toNumbers(plane.xAxis);
@@ -425,9 +439,11 @@ export function compileCadSequenceToFeatureScript(input, options = {}) {
       for (const loop of face.loops) {
         for (const curve of loop) {
           curveIndex += 1;
-          if (curve.type === "line") {
+          const kind = printedKind(curve, k);
+          if (kind === "nothing") continue;
+          if (kind === "line") {
             body.push(`        skLineSegment(${sketchVar}, "line${curveIndex}", { "start" : ${uv(curve.start)}, "end" : ${uv(curve.end)} });`);
-          } else if (curve.type === "arc") {
+          } else if (kind === "arc") {
             body.push(`        skArc(${sketchVar}, "arc${curveIndex}", { "start" : ${uv(curve.start)}, "mid" : ${uv(curve.mid)}, "end" : ${uv(curve.end)} });`);
           } else {
             body.push(`        skCircle(${sketchVar}, "circle${curveIndex}", { "center" : ${uv(curve.center)}, "radius" : ${fmt(Number(curve.radius) * k)} * s * inch });`);
