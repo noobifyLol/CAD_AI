@@ -191,9 +191,9 @@ check("H/2 as bottom -> 0",
 check("A + H/2 as bottom -> A",
   autoFixCenterZ('kitBox(context, id + "innerCavity", skPlane, 0, 0, definition.wallThickness + innerH/2, innerW, innerD, innerH);').code,
   'kitBox(context, id + "innerCavity", skPlane, 0, 0, definition.wallThickness, innerW, innerD, innerH);');
-check("A - H/2 as bottom -> A - H",
-  autoFixCenterZ('kitBox(context, id + "frontLip", skPlane, 0, 1, outerHeight - lipHeight / 2, w, t, lipHeight);').code,
-  'kitBox(context, id + "frontLip", skPlane, 0, 1, outerHeight - lipHeight, w, t, lipHeight);');
+check("A - H/2 is left alone (often a correct bottom from a center)",
+  autoFixCenterZ('kitCylinder(context, id + "handle", skPlane, 1, 0, handleCenterZ - handleLength / 2, r, handleLength);').code,
+  'kitCylinder(context, id + "handle", skPlane, 1, 0, handleCenterZ - handleLength / 2, r, handleLength);');
 check("cylinder height is the 8th argument",
   autoFixCenterZ('kitCylinder(context, id + "post", skPlane, 0, 0, postH * 0.5, r, postH);').code,
   'kitCylinder(context, id + "post", skPlane, 0, 0, 0, r, postH);');

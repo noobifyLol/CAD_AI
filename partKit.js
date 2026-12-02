@@ -315,9 +315,10 @@ export function appendKeepLargest(source) {
 
 /**
  * kitBox/kitCylinder take the BOTTOM z, but models often pass the piece's center height,
- * writing it from the piece's own height: "outerHeight / 2", "wall + innerH / 2", "top - lipH / 2".
- * That form can only mean the center, so it is turned into the bottom: H/2 -> 0, A + H/2 -> A,
- * A - H/2 -> A - H (a toothbrush holder's wall and tabs floated half their height up).
+ * writing it from the piece's own height: "outerHeight / 2", "wall + innerH / 2". Those forms can
+ * only mean the center, so they become the bottom: H/2 -> 0, A + H/2 -> A (a toothbrush holder's
+ * wall and tabs floated half their height up). "A - H/2" is left alone: it is just as often a
+ * correct bottom worked out from a center ("handleCenterZ - handleLength / 2").
  * Returns { code, fixed }.
  */
 export function autoFixCenterZ(source) {
@@ -345,7 +346,6 @@ export function autoFixCenterZ(source) {
     else {
       for (const h of half) {
         if (z.endsWith(`+${h}`) && z.length > h.length + 1) { bottom = args[5].trim().replace(new RegExp(`\\s*\\+\\s*${h.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").split("").join("\\s*")}\\s*$`), ""); break; }
-        if (z.endsWith(`-${h}`) && z.length > h.length + 1) { bottom = `${args[5].trim().replace(new RegExp(`\\s*-\\s*${h.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").split("").join("\\s*")}\\s*$`), "")} - ${args[heightIndex].trim()}`; break; }
       }
     }
     if (bottom === null || squash(bottom) === z) continue;
