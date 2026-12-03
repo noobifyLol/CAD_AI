@@ -377,6 +377,71 @@ export function plainCuratedExample(prompt) {
   return best ? best.example : null;
 }
 
+// ── Plain primitives: built by the tested templates, never by the AI ─────────
+// "a cube", "a 2 inch cube", "a cylinder 3 inches tall with a 1 inch radius", "a hexagonal prism",
+// "a tube", "a ring", "a plate with 4 holes". The AI sometimes laid a cylinder on its side, gave
+// "a tube" a square section or made a triangular prism a wall on a slab.
+const PRIMITIVE_WORDS = new Set(("a an the one of with and by x in inch inches mm millimeter millimeters cm centimeter centimeters m meter meters ft foot feet "
+  + "tall high height wide width long length thick thickness deep depth diameter dia radius across outer inner od id wall walls side sides sided "
+  + "hole holes center centre centered through simple basic plain solid round regular small large big make create model draw design give me please "
+  + "cube box block cuboid cylinder cylindrical rod disc disk puck cone tube pipe ring prism plate slab sheet rectangular square "
+  + "triangle triangular pentagon pentagonal hexagon hexagonal hex heptagonal octagon octagonal").split(" "));
+const POLYGON_SIDES = { triangle: 3, triangular: 3, square: 4, pentagon: 5, pentagonal: 5, hexagon: 6, hexagonal: 6, hex: 6, heptagonal: 7, octagon: 8, octagonal: 8 };
+
+/** Template dims for a plain primitive prompt, or null when it asks for anything else. */
+export function plainPrimitiveDims(prompt) {
+  const text = String(prompt || "").toLowerCase();
+  const words = text.replace(/(\d)\s*(mm|cm|in|"|ft)\b/g, "$1 $2").replace(/[^a-z0-9.\s-]/g, " ").split(/[\s-]+/).filter(Boolean);
+  const contentWords = words.filter(w => !/^\d*\.?\d+$/.test(w) && !COUNT_WORDS[w]);
+  if (!contentWords.length || contentWords.some(w => !PRIMITIVE_WORDS.has(w))) return null;
+  const has = re => re.test(text);
+  const m = promptDimsFallback(prompt);
+  const hole = has(/\bholes?\b/);
+  const height = m.heightInches ?? m.depthInches ?? m.shaftLengthInches;
+  let dims = null;
+  if (has(/\bplate|slab|sheet\b/)) {
+    const count = m.numHoles ?? (hole ? 1 : 0);
+    const width = m.widthInches ?? 4;
+    // "6 x 4 x 0.25" gives all three; otherwise the plate is 3/4 as deep as it is wide, 1/4 in thick.
+    const both = m.heightInches && m.depthInches;
+    const plate = { widthInches: width, heightInches: both ? m.heightInches : width * 0.75, depthInches: both ? m.depthInches : (m.depthInches ?? 0.25) };
+    dims = count > 0
+      ? { shape: "PLATE_HOLES", ...plate, numHoles: count, holeRadiusInches: m.holeRadiusInches ?? Math.min(0.25, width / (count + 1) / 4) }
+      : { shape: "PLATE", ...plate };
+  } else if (has(/\bprism\b/) || Object.keys(POLYGON_SIDES).some(w => words.includes(w)) && !has(/\b(cube|box|block|cuboid|plate|tube|pipe|ring)\b/)) {
+    const sides = m.sides ?? POLYGON_SIDES[words.find(w => POLYGON_SIDES[w])] ?? null;
+    if (!sides) return null;
+    if (sides === 4) dims = { shape: "BOX", widthInches: m.widthInches ?? 2, heightInches: m.widthInches ?? 2, depthInches: height ?? 2 };
+    else dims = { shape: "POLYGON", sides, radiusInches: m.radiusInches ?? 1, depthInches: height ?? 2 };
+  } else if (has(/\b(cube|box|block|cuboid)\b/)) {
+    // The template's x is width, y is "height" and z (the extrude) is "depth". "4 x 3 x 2" fills
+    // all three (z = 2, the usual height); a lone "3 inches tall" or "1 inch thick" is z.
+    const side = m.widthInches ?? 2;
+    if (has(/\bcube\b/)) dims = { shape: "BOX", widthInches: side, heightInches: side, depthInches: side };
+    else {
+      const both = m.heightInches && m.depthInches;
+      dims = { shape: "BOX", widthInches: side, heightInches: both ? m.heightInches : side * 0.75, depthInches: both ? m.depthInches : (m.heightInches ?? m.depthInches ?? side * 0.5) };
+    }
+    if (hole) dims.holeRadiusInches = m.holeRadiusInches ?? Math.min(dims.widthInches, dims.heightInches) * 0.15;
+  } else if (has(/\b(tube|pipe)\b/)) {
+    const radius = m.radiusInches ?? 0.75;
+    dims = { shape: "PIPE", radiusInches: radius, wallThicknessInches: m.wallThicknessInches ?? (m.holeRadiusInches ? radius - m.holeRadiusInches : radius * 0.2), shaftLengthInches: height ?? 4, depthInches: height ?? 4 };
+  } else if (has(/\bring\b/)) {
+    const radius = m.radiusInches ?? 1;
+    dims = { shape: "WASHER", radiusInches: radius, holeRadiusInches: m.holeRadiusInches ?? radius * 0.6, depthInches: m.depthInches ?? m.heightInches ?? 0.25 };
+  } else if (has(/\bcone\b/)) {
+    const radius = m.radiusInches ?? 1;
+    dims = { shape: "CONE", radiusInches: radius, widthInches: radius * 2, heightInches: height ?? 2, depthInches: height ?? 2 };
+  } else if (has(/\b(cylinder|cylindrical|rod|disc|disk|puck)\b/)) {
+    const flat = has(/\b(disc|disk|puck)\b/);
+    dims = { shape: "CYLINDER", radiusInches: m.radiusInches ?? (has(/\brod\b/) ? 0.25 : 1), depthInches: height ?? (flat ? 0.25 : has(/\brod\b/) ? 4 : 2) };
+    if (hole) dims.holeRadiusInches = m.holeRadiusInches ?? dims.radiusInches * 0.3;
+  }
+  if (!dims) return null;
+  const label = text.replace(/^(a|an|the)\s+/, "").replace(/\s+/g, " ").trim().slice(0, 40);
+  return { ...dims, featureName: "simpleShape", featureLabel: label ? label[0].toUpperCase() + label.slice(1) : "Simple Shape", confidence: "HIGH" };
+}
+
 // Pick the compile-verified example(s) whose keywords best match the prompt.
 // These are injected as few-shot grounding so the model sees real, validated
 // FeatureScript for the requested kind of geometry, not just prose rules.
@@ -1532,7 +1597,7 @@ function tLinkage(d) {
 }
 
 function tPlateHoles(d) {
-  const num = Math.max(2, Math.round(d.numHoles || 4));
+  const num = Math.max(1, Math.round(d.numHoles || 4)); // 1: a box with one center hole
   const holeR = d.holeRadiusInches || 0.2;
   const sp    = d.holeSpacingInches || d.widthInches / (num + 1);
   let circles = "";
@@ -1761,13 +1826,20 @@ function tCone(d) {
         var bRv = definition.bottomRadius / inch;
         var tRv = definition.topRadius    / inch;
         var htv = definition.height       / inch;
-        var profileSketch = newSketchOnPlane(context, id + "profile", { "sketchPlane" : skPlane });
+        // Profile on an upright plane through the axis (sketch x = radius, sketch y = up), so the
+        // cone stands on the chosen plane instead of lying in it.
+        var profilePlane = plane(skPlane.origin, cross(skPlane.x, skPlane.normal), skPlane.x);
+        var profileSketch = newSketchOnPlane(context, id + "profile", { "sketchPlane" : profilePlane });
         skLineSegment(profileSketch, "axis", { "start" : vector(0,   0  ) * inch, "end" : vector(0,   htv) * inch });
         skLineSegment(profileSketch, "base", { "start" : vector(0,   0  ) * inch, "end" : vector(bRv, 0  ) * inch });
         skLineSegment(profileSketch, "side", { "start" : vector(bRv, 0  ) * inch, "end" : vector(tRv, htv) * inch });
-        skLineSegment(profileSketch, "top",  { "start" : vector(tRv, htv) * inch, "end" : vector(0,   htv) * inch });
+        if (tRv > 1e-6)
+        {
+            // A pointed cone (top radius 0) has no top edge: a zero-length line fails.
+            skLineSegment(profileSketch, "top",  { "start" : vector(tRv, htv) * inch, "end" : vector(0,   htv) * inch });
+        }
         skSolve(profileSketch);
-        var revolveAxis = line(skPlane.origin, cross(skPlane.normal, skPlane.x));
+        var revolveAxis = line(skPlane.origin, skPlane.normal);
         opRevolve(context, id + "cone", {
             "entities"     : qSketchRegion(id + "profile"),
             "axis"         : revolveAxis,
@@ -2022,7 +2094,7 @@ function tGear(d) {
 
 // ─── Assemble full FeatureScript file ───────────────────────────────────────── CHANGE THIS, THIS CAN BE USED AS A EXAMPLE NOT THE FINAL RESULT
 
-function buildFeatureScript(d) {
+export function buildFeatureScript(d) {
   let template;
   switch (d.shape) {
     case "ROBOT_MECH":  template = tRobotMech(d);  break;
@@ -8016,6 +8088,32 @@ export async function generateFeatureScript(prompt, options = {}) {
     console.log(`[AI] Editing the previous part: "${prompt}"`);
     reportProgress("Editing your current part");
     return editFeatureScript(prompt, history, requestId);
+  }
+
+  // A plain primitive (cube, cylinder, cone, tube, ring, prism, plate with holes): the tested
+  // template with the prompt's sizes, standing on the Top plane. Checked by the test build
+  // before it is returned; anything else falls through to the normal path.
+  const primitive = plainPrimitiveDims(prompt);
+  if (primitive) {
+    const code = buildFeatureScript(primitive);
+    const build = await localBuildFeatureScript(code);
+    if (build.ok !== false) {
+      console.log(`[AI] Plain ${primitive.shape.toLowerCase()} from the template`);
+      reportProgress(`Building a ${primitive.featureLabel.toLowerCase()} from the shape template`);
+      return {
+        code,
+        featureName: primitive.featureName,
+        featureLabel: primitive.featureLabel,
+        thinking: `"${prompt}" is a plain ${primitive.shape.toLowerCase().replace(/_/g, " ")}, so the tested template was used with the sizes you gave (defaults for the rest), standing on the Top plane. Every size is editable in the feature dialog.`,
+        dims: primitive,
+        generationMode: "shape_template",
+        completionLevel: "full",
+        warnings: ["Built from the tested shape template: every size is editable in the feature dialog."],
+        omissions: [],
+        orchestration: { status: "completed", completionLevel: "full", failedPass: null, passes: { fallback: { used: `shape_template:${primitive.shape}` } }, warnings: [], omissions: [] },
+      };
+    }
+    console.warn(`[AI] Shape template for ${primitive.shape} did not build (${build.error}); using the normal path`);
   }
 
   // A prompt that simply names a standard part (hex nut, pipe flange, pillow block, chair, ...)
