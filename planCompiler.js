@@ -114,7 +114,8 @@ PLAN SHAPE:
 Unused fields in a step must be null. All coordinates/sizes are in INCHES: a number, or an arithmetic expression string over parameter names, e.g. "bodyRadius * 0.5", "-legSpacing / 2".
 
 OPERATIONS:
-- {"op":"sketch","id":"torsoSk","plane":"base","entities":[...]} — plane is "base", "offset:<expr>" (parallel plane raised by expr inches), or "vertical:<expr>" (perpendicular plane for handles/side features).
+- {"op":"sketch","id":"torsoSk","plane":"base","entities":[...]} — plane is "base", "offset:<expr>" (parallel plane raised by expr inches), "side:<expr>" (upright plane expr inches out to the +x side, facing +x: sketch x = base y, sketch y = height above the base; extrudes/lofts go further out along +x), "front:<expr>" (upright plane expr inches out to the front, facing -y: sketch x = base x, sketch y = height; extrudes go further out the front), or "vertical:<expr>" (perpendicular plane for handles).
+  Anything that sticks out sideways (spouts, ducts, nozzles, outlets, arms, bosses on a wall) is sketched on a "side:" or "front:" plane and extruded/lofted outward; start it slightly inside the body it grows from (e.g. "side:outerRadius - wallThickness") so the pieces overlap and join. A loft sideways uses two "side:" sketches at different distances.
   Entities: {"type":"circle","id":"c1","center":[x,y],"radius":r} | {"type":"rectangle","id":"r1","corner1":[x1,y1],"corner2":[x2,y2]} | {"type":"polygon","id":"p1","center":[x,y],"firstVertex":[x,y],"sides":6} | {"type":"line","id":"l1","start":[x,y],"end":[x,y]} | {"type":"arc","id":"a1","start":..,"mid":..,"end":..} | {"type":"spline","id":"s1","points":[[x,y],...]}
 - {"op":"extrude","id":"torsoBody","sketch":"torsoSk","value":"torsoHeight","filterInnerLoops":true|null} — value is the depth. Inner circles in the same sketch become holes when filterInnerLoops is true.
 - {"op":"revolve","id":"vaseBody","sketch":"profileSk"} — revolves the sketch region 360° so the part stands upright on the base plane. In a revolve profile sketch, x is the radius and y is the height above the base plane; the axis is x=0. The profile MUST be closed: an axis line on x=0, the outer profile (spline/lines with all x >= 0), and closing lines back to the axis at top and bottom.
@@ -227,8 +228,8 @@ export function validatePlan(plan) {
     if (op === "sketch") {
       const plane = String(step.plane || "base");
       if (plane !== "base") {
-        const planeMatch = plane.match(/^(offset|vertical):(.+)$/);
-        if (!planeMatch) fail(`${where}: plane must be "base", "offset:<expr>", or "vertical:<expr>" (got "${plane}").`);
+        const planeMatch = plane.match(/^(offset|vertical|side|front):(.+)$/);
+        if (!planeMatch) fail(`${where}: plane must be "base", "offset:<expr>", "side:<expr>", "front:<expr>" or "vertical:<expr>" (got "${plane}").`);
         else expectExpr(planeMatch[2], `${where} plane offset`);
       }
       const entities = Array.isArray(step.entities) ? step.entities : [];
@@ -294,6 +295,9 @@ export function validatePlan(plan) {
     } else if (op === "shell" || op === "fillet" || op === "chamfer") {
       expectBodyRef(step.target, `${where} target`);
       expectExpr(step.value, `${where} value`);
+      // Later steps may name the hollowed/rounded body by this step's id ("volShell"): it is
+      // the same body as the target.
+      bodyIds.add(stepId);
     } else if (op === "boolean_union" || op === "boolean_subtract") {
       expectBodyRef(step.target, `${where} target`);
       const tools = Array.isArray(step.tools) ? step.tools : [];
@@ -340,9 +344,24 @@ function planeExprFor(step, paramNames, revolveProfile = false) {
     };
   }
   if (plane === "base") return { varName: "skPlane", declaration: "" };
-  const planeMatch = plane.match(/^(offset|vertical):(.+)$/);
+  const planeMatch = plane.match(/^(offset|vertical|side|front):(.+)$/);
   const offset = compileExpr(planeMatch[2], paramNames, "plane offset").code;
   const varName = `pl_${step.id}`;
+  // side:<d> stands d inches to the +x side of the center, facing +x; sketch x = base y,
+  // sketch y = up. front:<d> stands d inches in front (-y), facing -y; sketch x = base x,
+  // sketch y = up. Extrusions from either go outward, away from the center.
+  if (planeMatch[1] === "side") {
+    return {
+      varName,
+      declaration: `        var ${varName} = plane(skPlane.origin + skPlane.x * (${offset} * inch), skPlane.x, cross(skPlane.normal, skPlane.x));\n`,
+    };
+  }
+  if (planeMatch[1] === "front") {
+    return {
+      varName,
+      declaration: `        var ${varName} = plane(skPlane.origin + cross(skPlane.x, skPlane.normal) * (${offset} * inch), cross(skPlane.x, skPlane.normal), skPlane.x);\n`,
+    };
+  }
   const normal = planeMatch[1] === "vertical" ? "skPlane.x" : "skPlane.normal";
   return {
     varName,
@@ -392,6 +411,9 @@ export function compilePlanToFeatureScript(plan) {
   // the operation, so a reference to a boolean step resolves through both — a
   // union of an empty sub-query contributes nothing, so this is safe either way.
   const booleanResultAliases = new Map(); // boolean step id -> [ids to query]
+  // Every input id a reference stands for: a shell/fillet/chamfer id is its target's body, a
+  // boolean id its target's and its own.
+  const aliasesOf = ref => booleanResultAliases.get(ref) || [ref];
   const bodyQuery = ref => {
     const aliases = booleanResultAliases.get(ref);
     if (!aliases) return `qCreatedBy(id + "${ref}", EntityType.BODY)`;
@@ -462,8 +484,10 @@ export function compilePlanToFeatureScript(plan) {
       body.push(`            "entities"  : qCapEntity(id + "${capSourceId}", CapType.END, EntityType.FACE),`);
       body.push(`            "thickness" : -(${expr(step.value)} * inch)`);
       body.push(`        });`);
+      booleanResultAliases.set(step.id, aliasesOf(step.target));
       body.push("");
     } else if (step.op === "fillet" || step.op === "chamfer") {
+      booleanResultAliases.set(step.id, aliasesOf(step.target));
       // Edge rounding is cosmetic: if the radius is too big for some edges at the
       // user's dimensions, keep the part and show a warning instead of failing.
       const edges = `qEdgeTopologyFilter(qOwnedByBody(${bodyQuery(step.target)}, EntityType.EDGE), EdgeTopology.TWO_SIDED)`;
@@ -497,7 +521,7 @@ export function compilePlanToFeatureScript(plan) {
       body.push(`            "operationType" : BooleanOperationType.UNION`);
       body.push(`        });`);
       body.push("");
-      booleanResultAliases.set(step.id, [step.target, step.id]);
+      booleanResultAliases.set(step.id, [...new Set([...aliasesOf(step.target), step.id])]);
     } else if (step.op === "boolean_subtract") {
       const tools = step.tools.map(ref => bodyQuery(ref));
       const toolsExpr = tools.length === 1 ? tools[0] : `qUnion([\n                ${tools.join(",\n                ")}\n            ])`;
@@ -507,7 +531,7 @@ export function compilePlanToFeatureScript(plan) {
       body.push(`            "operationType" : BooleanOperationType.SUBTRACTION`);
       body.push(`        });`);
       body.push("");
-      booleanResultAliases.set(step.id, [step.target, step.id]);
+      booleanResultAliases.set(step.id, [...new Set([...aliasesOf(step.target), step.id])]);
     } else if (step.op === "circular_pattern" || step.op === "linear_pattern") {
       const countVar = `cnt_${step.id}`;
       const trVar = `tr_${step.id}`;

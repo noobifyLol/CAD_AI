@@ -151,6 +151,37 @@ console.log(exprErrors.some(e => /not a declared parameter|unsupported character
   ? "PASS negative (bad expression caught)"
   : (failures += 1, `FAIL negative expr: ${JSON.stringify(exprErrors.slice(0, 3))}`));
 
+// A blower: a duct and a loft out the side on "side:" planes, joined to the shelled housing by
+// the shell step's id. Must be one solid that reaches outerR + ductLen + loftLen along +x.
+const ent = e => ({ center: null, radius: null, corner1: null, corner2: null, firstVertex: null, sides: null, start: null, mid: null, end: null, points: null, ...e });
+const blowerPlan = { featureName: "blower", featureLabel: "Blower", reasoning: "", parameters: [
+  { name: "outerR", label: "R", kind: "length", min: 0.5, default: 1.5, max: 5 }, { name: "h", label: "H", kind: "length", min: 0.5, default: 1.2, max: 6 },
+  { name: "wall", label: "W", kind: "length", min: 0.02, default: 0.1, max: 1 }, { name: "ductW", label: "DW", kind: "length", min: 0.2, default: 0.8, max: 3 },
+  { name: "ductLen", label: "DL", kind: "length", min: 0.2, default: 1.5, max: 3 }, { name: "loftLen", label: "LL", kind: "length", min: 0.2, default: 1, max: 3 }],
+  steps: [
+    { ...nullStep, op: "sketch", id: "housingSk", plane: "base", entities: [ent({ type: "circle", id: "c", center: [0, 0], radius: "outerR" })] },
+    { ...nullStep, op: "extrude", id: "housing", sketch: "housingSk", value: "h" },
+    { ...nullStep, op: "shell", id: "hollow", target: "housing", value: "wall" },
+    { ...nullStep, op: "sketch", id: "ductSk", plane: "side:outerR - wall", entities: [ent({ type: "rectangle", id: "r", corner1: ["-ductW / 2", 0], corner2: ["ductW / 2", "h"] })] },
+    { ...nullStep, op: "extrude", id: "duct", sketch: "ductSk", value: "ductLen + wall" },
+    { ...nullStep, op: "sketch", id: "endSk", plane: "side:outerR + ductLen", entities: [ent({ type: "rectangle", id: "r2", corner1: ["-ductW / 2", 0], corner2: ["ductW / 2", "h"] })] },
+    { ...nullStep, op: "sketch", id: "barbSk", plane: "side:outerR + ductLen + loftLen", entities: [ent({ type: "circle", id: "c2", center: [0, "h / 2"], radius: 0.5 })] },
+    { ...nullStep, op: "loft", id: "transition", sketches: ["endSk", "barbSk"] },
+    { ...nullStep, op: "boolean_union", id: "join", target: "hollow", tools: ["duct", "transition"] },
+  ] };
+const blowerErrors = validatePlan(blowerPlan);
+console.log(blowerErrors.length === 0 ? "PASS side planes and a shell id as a body are accepted" : (failures += 1, `FAIL blower plan: ${JSON.stringify(blowerErrors.slice(0, 3))}`));
+const blower = compilePlanToFeatureScript(blowerPlan);
+console.log(blower.ok && /plane\(skPlane\.origin \+ skPlane\.x \* \(/.test(blower.code) ? "PASS side plane compiles" : (failures += 1, "FAIL side plane did not compile"));
+const { isLocalBuildAvailable, localBuildFeatureScript } = await import("../localBuild.js");
+if (blower.ok && isLocalBuildAvailable()) {
+  const build = await localBuildFeatureScript(blower.code);
+  const reach = build.metrics?.bbox_mm?.[3];
+  console.log(build.ok === true && build.metrics?.bodies === 1 && Math.abs(reach - 4 * 25.4) < 0.5
+    ? "PASS blower builds as one solid reaching 4 in along +x"
+    : (failures += 1, `FAIL blower build: ${JSON.stringify(build.metrics || build.error)}`));
+}
+
 // Real Onshape compile check
 if (isOnshapeConfigured()) {
   for (const [name, code] of Object.entries(compiledById)) {

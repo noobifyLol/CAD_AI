@@ -7616,6 +7616,44 @@ function keySlotsForStage(stage, count, affinity = "") {
 // FS syntax, so syntax errors are structurally impossible, prompts are ~5x
 // smaller (gpt-oss-120b fits its TPM limit again), and plan-level errors are
 // precise enough for a single feedback retry to usually converge.
+// A JSON object that was cut off (the answer hit its token limit) or carries a stray character:
+// keeps everything up to the last complete value and closes the open brackets.
+export function parseLenientJson(raw) {
+  const text = String(raw || "").replace(/<think>[\s\S]*?<\/think>/gi, "");
+  const direct = tryParseJson(text, null);
+  if (direct && typeof direct === "object") return direct;
+  const start = text.indexOf("{");
+  if (start < 0) return null;
+  const source = text.slice(start);
+  const stack = [];
+  const safeEnds = []; // [index after a complete value, closers needed there]
+  let inString = false;
+  for (let i = 0; i < source.length; i += 1) {
+    const ch = source[i];
+    if (inString) {
+      if (ch === "\\") i += 1;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') inString = true;
+    else if (ch === "{" || ch === "[") stack.push(ch === "{" ? "}" : "]");
+    else if (ch === "}" || ch === "]") {
+      stack.pop();
+      if (!stack.length) {
+        try { return JSON.parse(source.slice(0, i + 1)); } catch { break; }
+      }
+      safeEnds.push([i + 1, stack.slice().reverse().join("")]);
+    }
+  }
+  for (const [end, closers] of safeEnds.reverse().slice(0, 40)) {
+    try {
+      const parsed = JSON.parse(source.slice(0, end).replace(/,\s*$/, "") + closers);
+      if (parsed && typeof parsed === "object") return parsed;
+    } catch { /* try an earlier cut */ }
+  }
+  return null;
+}
+
 async function generateViaPlanCompiler(prompt, dims, learningContext, requestId) {
   const MAX_PLAN_ATTEMPTS = 2;
   let feedback = null;
@@ -7644,7 +7682,8 @@ async function generateViaPlanCompiler(prompt, dims, learningContext, requestId)
         jsonSchema: FEATURESCRIPT_PLAN_JSON_SCHEMA,
       });
 
-      const plan = tryParseJson(String(raw || "").replace(/<think>[\s\S]*?<\/think>/gi, ""), null);
+      const plan = parseLenientJson(raw);
+      if (!plan) console.warn(`[AI] Plan attempt ${attempt + 1}: unreadable answer (${String(raw || "").length} chars): ${String(raw || "").slice(0, 160).replace(/\s+/g, " ")} ... ${String(raw || "").slice(-160).replace(/\s+/g, " ")}`);
       const planErrors = validatePlan(plan);
       if (planErrors.length) {
         console.warn(`[AI] Plan attempt ${attempt + 1}: ${planErrors.length} plan-level error(s); feeding back.`);
@@ -7657,13 +7696,35 @@ async function generateViaPlanCompiler(prompt, dims, learningContext, requestId)
         feedback = compiled.errors;
         continue;
       }
-      const strict = await applyOnshapeCompileCheck(validateFeatureScriptStrict(compiled.code));
+      let strict = await applyOnshapeCompileCheck(validateFeatureScriptStrict(compiled.code));
+      // Pieces that touch are joined, tiny loose fragments dropped, as in the main loop.
+      if (strict.ok && looseBodiesFeedback(prompt, strict)) {
+        strict = (await tryAutoMerge(strict)) || strict;
+        if (looseBodiesFeedback(prompt, strict)) strict = (await tryDropFragments(strict)) || strict;
+      }
       // Same quality bar as the main loop: loose pieces, missed cuts, solid containers or a
-      // bare shape send the request on to the detailed generator instead of being accepted.
-      const planProblem = strict.ok && (looseBodiesFeedback(prompt, strict) || designIssueFeedback(prompt, strict) || tooSimpleFeedback(prompt, strict));
+      // bare shape send the request on to the detailed generator. The built plan is kept as a
+      // fallback (shown with a "check this part" note) in case that does no better.
+      const loose = strict.ok ? looseBodiesFeedback(prompt, strict) : null;
+      const planProblem = strict.ok && (loose || designIssueFeedback(prompt, strict) || tooSimpleFeedback(prompt, strict));
       if (planProblem) {
         console.log(`[AI] Plan compiler result set aside: ${String(planProblem).slice(0, 120)}`);
-        return null;
+        return {
+          candidateId: "plan_compiler",
+          setAside: true,
+          ok: true,
+          looseBodies: loose || null,
+          designIssue: loose ? null : planProblem,
+          featureName: compiled.featureName,
+          featureLabel: compiled.featureLabel,
+          reasoning: compiled.reasoning || "Compiled deterministically from a typed build plan.",
+          code: strict.code,
+          score: scoreFeatureScriptCandidate(strict.code).score,
+          localIssues: strict.validationIssues,
+          fatalIssues: strict.fatalIssues,
+          strict,
+          iteration: attempt,
+        };
       }
       if (strict.ok) {
         console.log(`[AI] Plan compiler: verified candidate on attempt ${attempt + 1} (${plan.steps.length} steps${describeBuildChecks(strict)}).`);
@@ -8277,11 +8338,23 @@ export async function generateFeatureScript(prompt, options = {}) {
     // (Tier 2), with the GTF loop as fallback.
     let bestCandidate = null;
     const strongExampleMatch = selectFsExamplesForPrompt(prompt, dims, 1, 2);
-    if (ENABLE_PLAN_COMPILER && dims.shape !== "GEAR_SPUR" && strongExampleMatch.length === 0) {
-      bestCandidate = await generateViaPlanCompiler(prompt, dims, learningContext, requestId);
+    // A long, fully dimensioned spec ("80mm housing, 2.5mm wall, six 3mm holes on a 50mm circle")
+    // also goes to the plan first: at that prompt size the loop drops the worked example anyway
+    // to fit the free-tier token limit, and the plan cannot have syntax errors.
+    const statedSizes = (String(prompt).match(/\d+(?:\.\d+)?\s*(?:mm|cm|in(?:ch(?:es)?)?\b|"|millimet)/gi) || []).length;
+    const detailedSpec = statedSizes >= 5 || String(prompt).split(/\s+/).length > 60;
+    let planFallback = null;
+    if (ENABLE_PLAN_COMPILER && dims.shape !== "GEAR_SPUR" && (strongExampleMatch.length === 0 || detailedSpec)) {
+      const planResult = await generateViaPlanCompiler(prompt, dims, learningContext, requestId);
+      if (planResult?.setAside) planFallback = planResult;
+      else bestCandidate = planResult;
     }
     if (!bestCandidate) {
       bestCandidate = await runGenerateTestFixLoop(prompt, dims, learningContext, retrieval, requestId);
+      if (planFallback && !bestCandidate?.ok) {
+        console.log("[AI] The detailed generator found nothing that builds; using the built plan result with a note.");
+        bestCandidate = planFallback;
+      }
     }
 
     let selectedCode = bestCandidate?.code || "";
