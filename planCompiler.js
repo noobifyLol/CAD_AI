@@ -121,7 +121,7 @@ OPERATIONS:
 - {"op":"revolve","id":"vaseBody","sketch":"profileSk"} — revolves the sketch region 360° so the part stands upright on the base plane. In a revolve profile sketch, x is the radius and y is the height above the base plane; the axis is x=0. The profile MUST be closed: an axis line on x=0, the outer profile (spline/lines with all x >= 0), and closing lines back to the axis at top and bottom.
 - {"op":"loft","id":"tipBody","sketches":["baseSk","topSk"]} — each profile is its own sketch on its own plane, in order.
 - {"op":"sweep","id":"tubeBody","profileSketch":"profSk","pathSketch":"pathSk"} — path is an open wire on "base"; profile sketch should use a "vertical:0" plane.
-- {"op":"shell","id":"hollow1","target":"cupBody","value":"wallThickness"} — hollows the body, opening the top face.
+- {"op":"shell","id":"hollow1","target":"cupBody","value":"wallThickness","direction":"top"|"bottom"} — hollows the body, opening its top face ("top" or null: a cup, a bin) or its bottom face ("bottom": a cover, a housing or shroud open underneath, whose top can then take holes).
 - {"op":"fillet","id":"round1","target":"bracketBody","value":"filletRadius"} | {"op":"chamfer",...} — value is radius/width.
 - {"op":"boolean_union","id":"join1","target":"torsoBody","tools":["armBody","headBody"]} — merge tools into target.
 - {"op":"boolean_subtract","id":"cut1","target":"plateBody","tools":["holeBody"]} — holes/pockets: extrude the cutting solid, then subtract it.
@@ -175,6 +175,81 @@ function compileCoord(coord, paramNames, context) {
   const y = compileExpr(coord[1], paramNames, `${context} y`);
   if (y.error) return y;
   return { code: `vector(${x.code}, ${y.code}) * inch` };
+}
+
+// ─── Plan normalisation ──────────────────────────────────────────────────────
+// Mechanical slips the model makes in otherwise good plans, fixed before validation instead of
+// costing a retry: a default outside its own range, coordinates written as "x, y" or {x, y},
+// and a sketch placed after the step that uses it (a sketch depends only on parameters, so it
+// can always move earlier). Returns a new plan; anything it does not recognise is left as is.
+const COORD_KEYS = ["center", "corner1", "corner2", "firstVertex", "start", "mid", "end"];
+
+function splitCoordText(text) {
+  const inner = String(text).trim().replace(/^[[(]\s*/, "").replace(/\s*[\])]$/, "");
+  const parts = [];
+  let depth = 0, start = 0;
+  for (let i = 0; i < inner.length; i += 1) {
+    if (inner[i] === "(") depth += 1;
+    else if (inner[i] === ")") depth -= 1;
+    else if (inner[i] === "," && depth === 0) { parts.push(inner.slice(start, i).trim()); start = i + 1; }
+  }
+  parts.push(inner.slice(start).trim());
+  return parts.length === 2 && parts.every(Boolean) ? parts.map(part => (/^-?\d+(\.\d+)?$/.test(part) ? Number(part) : part)) : null;
+}
+
+function normalizeCoord(value) {
+  if (Array.isArray(value)) {
+    if (value.length === 1 && typeof value[0] === "string") return splitCoordText(value[0]) || value;
+    return value;
+  }
+  if (typeof value === "string") return splitCoordText(value) || value;
+  if (value && typeof value === "object" && "x" in value && "y" in value) return [value.x, value.y];
+  return value;
+}
+
+export function normalizePlan(plan) {
+  if (!plan || typeof plan !== "object" || !Array.isArray(plan.steps)) return plan;
+  const parameters = (Array.isArray(plan.parameters) ? plan.parameters : []).map(parameter => {
+    if (!parameter || typeof parameter !== "object") return parameter;
+    const fixed = { ...parameter };
+    const [min, def, max] = [Number(fixed.min), Number(fixed.default), Number(fixed.max)];
+    if ([min, def, max].every(Number.isFinite)) {
+      if (def < min && (fixed.kind !== "length" || def > 0)) fixed.min = fixed.kind === "integer" ? Math.floor(def) : def;
+      if (def > max) fixed.max = fixed.kind === "integer" ? Math.ceil(def) : def;
+    }
+    return fixed;
+  });
+  const steps = plan.steps.map(step => {
+    if (!step || typeof step !== "object" || !Array.isArray(step.entities)) return step;
+    return {
+      ...step,
+      entities: step.entities.map(entity => {
+        if (!entity || typeof entity !== "object") return entity;
+        const fixed = { ...entity };
+        for (const key of COORD_KEYS) if (fixed[key] != null) fixed[key] = normalizeCoord(fixed[key]);
+        if (Array.isArray(fixed.points)) fixed.points = fixed.points.map(normalizeCoord);
+        return fixed;
+      }),
+    };
+  });
+  // Sketches move to just before the first step that uses them.
+  const sketchById = new Map();
+  for (const step of steps) if (step?.op === "sketch" && !sketchById.has(String(step.id))) sketchById.set(String(step.id), step);
+  const ordered = [];
+  const placed = new Set(); // step objects, so a repeated id still reaches the validator
+  const usesOf = step => [step?.sketch, step?.profileSketch, step?.pathSketch, ...(Array.isArray(step?.sketches) ? step.sketches : [])].filter(Boolean).map(String);
+  for (const step of steps) {
+    if (step?.op === "sketch") {
+      if (!placed.has(step)) { ordered.push(step); placed.add(step); }
+      continue;
+    }
+    for (const ref of usesOf(step)) {
+      const sketch = sketchById.get(ref);
+      if (sketch && !placed.has(sketch)) { ordered.push(sketch); placed.add(sketch); }
+    }
+    ordered.push(step);
+  }
+  return { ...plan, parameters, steps: ordered };
 }
 
 // ─── Plan validation ─────────────────────────────────────────────────────────
@@ -299,6 +374,7 @@ export function validatePlan(plan) {
     } else if (op === "shell" || op === "fillet" || op === "chamfer") {
       expectBodyRef(step.target, `${where} target`);
       expectExpr(step.value, `${where} value`);
+      if (op === "shell" && step.direction != null && !["top", "bottom"].includes(step.direction)) fail(`${where}: shell direction must be "top", "bottom" or null.`);
       // Later steps may name the hollowed/rounded body by this step's id ("volShell"): it is
       // the same body as the target.
       bodyIds.add(stepId);
@@ -485,7 +561,9 @@ export function compilePlanToFeatureScript(plan) {
       const capSourceId = (booleanResultAliases.get(step.target) || [step.target])
         .find(alias => !booleanResultAliases.has(alias)) || step.target;
       body.push(`        opShell(context, id + "${step.id}", {`);
-      body.push(`            "entities"  : qCapEntity(id + "${capSourceId}", CapType.END, EntityType.FACE),`);
+      // direction "bottom" opens the face the body grew from (a housing open underneath).
+      const cap = step.direction === "bottom" ? "CapType.START" : "CapType.END";
+      body.push(`            "entities"  : qCapEntity(id + "${capSourceId}", ${cap}, EntityType.FACE),`);
       body.push(`            "thickness" : -(${expr(step.value)} * inch)`);
       body.push(`        });`);
       booleanResultAliases.set(step.id, aliasesOf(step.target));

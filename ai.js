@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import Groq from "groq-sdk";
 import { isOnshapeConfigured, testCompileFeatureScript } from "./onshapeClient.js";
 import { simulateFeatureScript } from "./simulatorClient.js";
-import { FEATURESCRIPT_PLAN_JSON_SCHEMA, buildPlanSystemPrompt, validatePlan, compilePlanToFeatureScript } from "./planCompiler.js";
+import { FEATURESCRIPT_PLAN_JSON_SCHEMA, buildPlanSystemPrompt, normalizePlan, validatePlan, compilePlanToFeatureScript } from "./planCompiler.js";
 import { autoAlignSweepProfiles, autoFixBoundTriples, autoFixCallKeys, autoFixUnitAliases, autoCloseOpenProfiles, autoDeclareMissingParams, autoFilterInnerLoops, autoFixQueryFilters, autoFixRevolveAxisAlongNormal, autoFixRuntimeTypes, checkFeatureScriptGeometry } from "./featureScriptGeometry.js";
 import { localBuildFeatureScript } from "./localBuild.js";
 import { autoFixMixedUnits } from "./unitFixer.js";
@@ -7664,9 +7664,35 @@ export function parseLenientJson(raw) {
   return null;
 }
 
+// A subtraction that removed nothing in a plan: its cutter was usually extruded away from the
+// part (a hole sketched on the top face and extruded upward). The cutter's sketch moves back by
+// the cutter's depth, so the same extrusion now runs into the part. Returns a new plan or null.
+export function flipMissedCutters(plan, notes) {
+  const missed = new Set([...String(notes || "").matchAll(/opBoolean "(\w+)" \(SUBTRACTION\) removed no material/g)].map(m => m[1]));
+  if (!missed.size || !Array.isArray(plan?.steps)) return null;
+  const cutters = new Set(plan.steps.filter(step => step?.op === "boolean_subtract" && missed.has(String(step.id))).flatMap(step => step.tools || []).map(String));
+  const moves = new Map(); // sketch id -> depth expression
+  for (const step of plan.steps) {
+    if (step?.op === "extrude" && cutters.has(String(step.id)) && step.sketch != null && step.value != null) moves.set(String(step.sketch), String(step.value));
+  }
+  if (!moves.size) return null;
+  let changed = false;
+  const steps = plan.steps.map(step => {
+    if (step?.op !== "sketch" || !moves.has(String(step.id))) return step;
+    const depth = moves.get(String(step.id));
+    const plane = String(step.plane || "base");
+    const match = plane.match(/^(offset|side|front):(.+)$/);
+    if (plane !== "base" && !match) return step;
+    changed = true;
+    return { ...step, plane: plane === "base" ? `offset:-(${depth})` : `${match[1]}:(${match[2]}) - (${depth})` };
+  });
+  return changed ? { ...plan, steps } : null;
+}
+
 async function generateViaPlanCompiler(prompt, dims, learningContext, requestId) {
   const MAX_PLAN_ATTEMPTS = 2;
   let feedback = null;
+  let setAside = null; // a built plan with a problem, kept in case nothing better comes
   for (let attempt = 0; attempt < MAX_PLAN_ATTEMPTS; attempt += 1) {
     try {
       const userLines = [
@@ -7691,11 +7717,14 @@ async function generateViaPlanCompiler(prompt, dims, learningContext, requestId)
         // A detailed part needs 20+ steps of ~400 characters each (every field is written out,
         // null or not): 2560 tokens cut such plans off mid-step.
         maxCompletionTokens: 5000,
+        // The plan is short to write but needs thought (which face opens, where each piece
+        // attaches); at "low" whole components of a detailed spec were left out.
+        reasoningEffort: process.env.PLAN_REASONING_EFFORT || "medium",
         jsonSchema: FEATURESCRIPT_PLAN_JSON_SCHEMA,
       });
 
-      const plan = parseLenientJson(raw);
-      if (!plan && process.env.GTF_DUMP_DIR) {
+      const plan = normalizePlan(parseLenientJson(raw));
+      if (process.env.GTF_DUMP_DIR && (!plan || validatePlan(plan).length)) {
         try { mkdirSync(process.env.GTF_DUMP_DIR, { recursive: true }); writeFileSync(join(process.env.GTF_DUMP_DIR, `plan_${Date.now()}_${attempt + 1}.txt`), String(raw || "")); } catch { /* diagnostics only */ }
       }
       if (!plan) console.warn(`[AI] Plan attempt ${attempt + 1}: unreadable answer (${String(raw || "").length} chars): ${String(raw || "").slice(0, 160).replace(/\s+/g, " ")} ... ${String(raw || "").slice(-160).replace(/\s+/g, " ")}`);
@@ -7712,6 +7741,20 @@ async function generateViaPlanCompiler(prompt, dims, learningContext, requestId)
         continue;
       }
       let strict = await applyOnshapeCompileCheck(validateFeatureScriptStrict(compiled.code));
+      // A cut that removed nothing: try the cutter running the other way into the part.
+      if (strict.ok && /removed no material/.test((strict.localBuild?.notes || []).join(" "))) {
+        const flippedPlan = flipMissedCutters(plan, (strict.localBuild?.notes || []).join(" "));
+        const flippedCode = flippedPlan && compilePlanToFeatureScript(flippedPlan);
+        if (flippedCode?.ok) {
+          const flipped = await applyOnshapeCompileCheck(validateFeatureScriptStrict(flippedCode.code));
+          const before = (strict.localBuild?.notes || []).filter(note => /removed no material/.test(note)).length;
+          const after = (flipped.localBuild?.notes || []).filter(note => /removed no material/.test(note)).length;
+          if (flipped.ok && after < before) {
+            console.log(`[AI] Plan: turned ${before - after} cutter(s) that missed the part around`);
+            strict = flipped;
+          }
+        }
+      }
       // Pieces that touch are joined, tiny loose fragments dropped, as in the main loop.
       if (strict.ok && looseBodiesFeedback(prompt, strict)) {
         strict = (await tryAutoMerge(strict)) || strict;
@@ -7724,7 +7767,7 @@ async function generateViaPlanCompiler(prompt, dims, learningContext, requestId)
       const planProblem = strict.ok && (loose || designIssueFeedback(prompt, strict) || tooSimpleFeedback(prompt, strict));
       if (planProblem) {
         console.log(`[AI] Plan compiler result set aside: ${String(planProblem).slice(0, 120)}`);
-        return {
+        setAside = {
           candidateId: "plan_compiler",
           setAside: true,
           ok: true,
@@ -7740,6 +7783,8 @@ async function generateViaPlanCompiler(prompt, dims, learningContext, requestId)
           strict,
           iteration: attempt,
         };
+        feedback = [{ message: String(planProblem) }];
+        continue;
       }
       if (strict.ok) {
         console.log(`[AI] Plan compiler: verified candidate on attempt ${attempt + 1} (${plan.steps.length} steps${describeBuildChecks(strict)}).`);
@@ -7763,7 +7808,7 @@ async function generateViaPlanCompiler(prompt, dims, learningContext, requestId)
       console.warn(`[AI] Plan attempt ${attempt + 1} threw: ${String(err?.message || err).slice(0, 160)}`);
     }
   }
-  return null;
+  return setAside;
 }
 
 // ─── Generate → Test → Fix loop ──────────────────────────────────────────────

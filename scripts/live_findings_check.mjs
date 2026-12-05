@@ -4,7 +4,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { visibleStdNames } from './build_std_names.mjs';
 
-const { fixArrayJoins, gearSizesFromPrompt, looksLikeEditRequest, missingSlantFeedback, namesSeveralParts } = await import('../ai.js');
+const { fixArrayJoins, flipMissedCutters, gearSizesFromPrompt, looksLikeEditRequest, missingSlantFeedback, namesSeveralParts, parseLenientJson } = await import('../ai.js');
 const { autoFixCallKeys, autoFixUnitAliases } = await import('../featureScriptGeometry.js');
 const { interpret, isLocalBuildAvailable, localBuildFeatureScript } = await import('../localBuild.js');
 const { resolveKitIds } = await import('../partKit.js');
@@ -105,7 +105,19 @@ check('5 * mm and 30 * deg -> real units', unitFix('var r = 5 * mm; var a = 30 *
 check('a declared mm is left alone', unitFix('var mm = millimeter;\nvar r = 5 * mm;') === 'var mm = millimeter;\nvar r = 5 * mm;');
 check('strings, comments and for-in loops are left alone', unitFix('// 5 mm wall\nvar s = "mm"; for (var p in pts) { }') === '// 5 mm wall\nvar s = "mm"; for (var p in pts) { }');
 
-// 9) Build checks (need .fsgen).
+// 9) Build plans: a cutter extruded away from the part is turned around; arithmetic and cut-off
+//    answers are still read.
+const cutPlan = { steps: [
+  { op: 'sketch', id: 'bodySk', plane: 'base' }, { op: 'extrude', id: 'body', sketch: 'bodySk', value: 'h' },
+  { op: 'sketch', id: 'holeSk', plane: 'offset:h' }, { op: 'extrude', id: 'holeCut', sketch: 'holeSk', value: 'wall + 0.1' },
+  { op: 'boolean_subtract', id: 'cutIntake', target: 'body', tools: ['holeCut'] }] };
+const flippedPlan = flipMissedCutters(cutPlan, 'opBoolean "cutIntake" (SUBTRACTION) removed no material: its tool bodies do not overlap');
+check('a missed cutter moves back by its depth', flippedPlan?.steps[2].plane === 'offset:(h) - (wall + 0.1)' && flippedPlan.steps[0].plane === 'base', JSON.stringify(flippedPlan?.steps));
+check('no note, no change', flipMissedCutters(cutPlan, '') === null);
+check('80 / 25.4 in a plan is read as a number', parseLenientJson('{"default": 80 / 25.4, "s": "1 / 2"}')?.default === 3.149606);
+check('a plan cut off mid-step keeps its complete steps', parseLenientJson('{"steps": [{"op": "sketch", "id": "a"}, {"op": "extrude", "va')?.steps?.length === 1);
+
+// 10) Build checks (need .fsgen).
 if (isLocalBuildAvailable() && existsSync(new URL('../.fsgen', import.meta.url))) {
   const bracket = await localBuildFeatureScript(readFileSync(new URL('../data/fs_examples/l_bracket_fillet_chamfer.fs', import.meta.url), 'utf8'));
   check('FS-Lite builds a part that uses qEdgeTopologyFilter', bracket.ok === true && bracket.metrics?.bodies === 1, bracket.error || bracket.skippedReason);
