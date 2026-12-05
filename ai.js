@@ -6,7 +6,7 @@ import Groq from "groq-sdk";
 import { isOnshapeConfigured, testCompileFeatureScript } from "./onshapeClient.js";
 import { simulateFeatureScript } from "./simulatorClient.js";
 import { FEATURESCRIPT_PLAN_JSON_SCHEMA, buildPlanSystemPrompt, validatePlan, compilePlanToFeatureScript } from "./planCompiler.js";
-import { autoAlignSweepProfiles, autoFixBoundTriples, autoFixCallKeys, autoCloseOpenProfiles, autoDeclareMissingParams, autoFilterInnerLoops, autoFixQueryFilters, autoFixRevolveAxisAlongNormal, autoFixRuntimeTypes, checkFeatureScriptGeometry } from "./featureScriptGeometry.js";
+import { autoAlignSweepProfiles, autoFixBoundTriples, autoFixCallKeys, autoFixUnitAliases, autoCloseOpenProfiles, autoDeclareMissingParams, autoFilterInnerLoops, autoFixQueryFilters, autoFixRevolveAxisAlongNormal, autoFixRuntimeTypes, checkFeatureScriptGeometry } from "./featureScriptGeometry.js";
 import { localBuildFeatureScript } from "./localBuild.js";
 import { autoFixMixedUnits } from "./unitFixer.js";
 import { PART_KIT_PROMPT, appendAutoMerge, appendKeepLargest, autoCutOrphanCutters, autoFixCenterZ, autoFixKitTargets, ensurePartKit, guardFinishingOps, resolveKitIds, stripPartKit } from "./partKit.js";
@@ -3740,6 +3740,16 @@ function sanitizeFeatureScript(rawCode, opts = {}) {
   }
   // Calls with the wrong keys ("missing required parameter"): skRectangle center/width/height,
   // opCylinder, fCylinder with a diameter. Before the unit fixer, which reads fCylinder's keys.
+  try {
+    const before = code;
+    const units = autoFixUnitAliases(code);
+    if (units.fixed.length) {
+      code = units.code;
+      record("unit_aliases_fixed", before, code);
+    }
+  } catch {
+    // keep the code as it was
+  }
   try {
     const before = code;
     const keys = autoFixCallKeys(code);
@@ -8019,6 +8029,14 @@ async function runGenerateTestFixLoop(prompt, dims, learningContext, retrieval, 
         priorIssues.unshift({ message: "Your previous answer was TOO LONG and was cut off before the end, so it could not run. Write a much SHORTER file: reasoning in one sentence, no comments, at most 6 parameters, the PART KIT helpers (kitBox/kitCylinder/kitRod/kitCut/kitMerge) instead of hand-written sketches, and for loops for repeated features (holes, slots, ribs) instead of writing each one out. Still build every main component." });
       }
       console.log(`[AI] GTF iteration ${iteration + 1}/${MAX_ITERATIONS}: ${priorIssues.length} issue(s) fed back → next prompt`);
+      // Diagnostics: GTF_DUMP_DIR=some/folder keeps each failing candidate with its issues.
+      if (process.env.GTF_DUMP_DIR) {
+        try {
+          mkdirSync(process.env.GTF_DUMP_DIR, { recursive: true });
+          writeFileSync(join(process.env.GTF_DUMP_DIR, `gtf_${Date.now()}_${iteration + 1}.fs`),
+            `// ISSUES:\n${priorIssues.map(issue => `//   ${String(issue.message || "").replace(/\s+/g, " ")}`).join("\n")}\n\n${strict.code || ""}`);
+        } catch { /* diagnostics only */ }
+      }
       reportProgress(`Found a problem: ${String(priorIssues[0]?.message || "").replace(/\s+/g, " ").slice(0, 140)}`);
       for (const issue of priorIssues.slice(0, 3)) {
         console.log(`[AI]   issue: ${String(issue.message || "").slice(0, 180)}`);

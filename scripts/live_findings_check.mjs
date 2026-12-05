@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { visibleStdNames } from './build_std_names.mjs';
 
 const { fixArrayJoins, gearSizesFromPrompt, looksLikeEditRequest, missingSlantFeedback, namesSeveralParts } = await import('../ai.js');
-const { autoFixCallKeys } = await import('../featureScriptGeometry.js');
+const { autoFixCallKeys, autoFixUnitAliases } = await import('../featureScriptGeometry.js');
 const { interpret, isLocalBuildAvailable, localBuildFeatureScript } = await import('../localBuild.js');
 const { resolveKitIds } = await import('../partKit.js');
 
@@ -97,6 +97,13 @@ const circ = keyFix('skCircle(sk, "c", { "centre" : vector(1, 2) * mm, "diameter
 check('skCircle centre/diameter -> center/radius', circ === 'skCircle(sk, "c", { "center" : vector(1, 2) * mm, "radius" : (25 * mm) / 2 });', circ);
 const cylOk = 'fCylinder(context, id + "c", { "bottomCenter" : a, "topCenter" : b, "radius" : r });';
 check('a correct fCylinder is left alone', keyFix(cylOk) === cylOk);
+
+const unitFix = src => autoFixUnitAliases(src).code;
+check('(mm) in a bound spec -> (millimeter)', unitFix('isLength(definition.d, { (mm) : [20, 80, 200] } as LengthBoundSpec);') === 'isLength(definition.d, { (millimeter) : [20, 80, 200] } as LengthBoundSpec);');
+check('(in) in a bound spec -> (inch)', unitFix('isLength(definition.d, { (in) : [1, 2, 3] } as LengthBoundSpec);').includes('{ (inch) :'));
+check('5 * mm and 30 * deg -> real units', unitFix('var r = 5 * mm; var a = 30 * deg;') === 'var r = 5 * millimeter; var a = 30 * degree;');
+check('a declared mm is left alone', unitFix('var mm = millimeter;\nvar r = 5 * mm;') === 'var mm = millimeter;\nvar r = 5 * mm;');
+check('strings, comments and for-in loops are left alone', unitFix('// 5 mm wall\nvar s = "mm"; for (var p in pts) { }') === '// 5 mm wall\nvar s = "mm"; for (var p in pts) { }');
 
 // 9) Build checks (need .fsgen).
 if (isLocalBuildAvailable() && existsSync(new URL('../.fsgen', import.meta.url))) {

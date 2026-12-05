@@ -1013,6 +1013,51 @@ function renderMap(entries) {
   return `{ ${entries.map(([key, value]) => `"${key}" : ${value}`).join(", ")} }`;
 }
 
+const UNIT_ALIASES = { mm: "millimeter", millimeters: "millimeter", millimetres: "millimeter", millimetre: "millimeter", cm: "centimeter", centimeters: "centimeter", inches: "inch", deg: "degree", degrees: "degree", radians: "radian" };
+
+/**
+ * Unit names FeatureScript does not have ("Variable mm not found"): mm, cm, deg, inches... are
+ * rewritten to millimeter, centimeter, degree, inch, unless the code declares that name itself
+ * (var mm = millimeter;). "(in)" in a bound spec becomes "(inch)". Strings and comments are left
+ * alone. Returns { code, fixed }.
+ */
+export function autoFixUnitAliases(source) {
+  const text = String(source || "");
+  const declared = name => new RegExp(`\\b(?:var|const)\\s+${name}\\b|\\b${name}\\s+is\\s+\\w`).test(text);
+  const aliases = Object.fromEntries(Object.entries(UNIT_ALIASES).filter(([name]) => !declared(name)));
+  const fixed = new Set();
+  let out = "";
+  for (let i = 0; i < text.length;) {
+    const ch = text[i];
+    if (ch === '"') {
+      let j = i + 1;
+      while (j < text.length && text[j] !== '"') j += text[j] === "\\" ? 2 : 1;
+      out += text.slice(i, j + 1); i = j + 1; continue;
+    }
+    if (ch === "/" && text[i + 1] === "/") {
+      const j = text.indexOf("\n", i); const end = j < 0 ? text.length : j;
+      out += text.slice(i, end); i = end; continue;
+    }
+    if (ch === "/" && text[i + 1] === "*") {
+      const j = text.indexOf("*/", i + 2); const end = j < 0 ? text.length : j + 2;
+      out += text.slice(i, end); i = end; continue;
+    }
+    const word = /[A-Za-z_]/.test(ch) && !/[\w.]/.test(text[i - 1] || "") ? text.slice(i).match(/^[A-Za-z_]\w*/)[0] : null;
+    if (word) {
+      const next = text.slice(i + word.length).match(/^\s*(.)/)?.[1] || "";
+      // A unit is used as a value: "5 * mm", "(mm) :", "x / mm"; never as a call, key or field.
+      if (aliases[word] && next !== "(" && next !== ":" && next !== "." && next !== "=" ) {
+        out += aliases[word]; fixed.add(`${word} -> ${aliases[word]}`);
+      } else if (word === "in" && /\(\s*$/.test(out) && /^\s*\)\s*:/.test(text.slice(i + 2))) {
+        out += "inch"; fixed.add("(in) -> (inch)");
+      } else out += word;
+      i += word.length; continue;
+    }
+    out += ch; i += 1;
+  }
+  return { code: out, fixed: [...fixed] };
+}
+
 /**
  * Calls the AI writes with the wrong keys, which Onshape rejects with "missing required parameter":
  *   skRectangle with corner1/corner2, start/end, or center + width + height (-> firstCorner/secondCorner),
