@@ -4,7 +4,8 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { visibleStdNames } from './build_std_names.mjs';
 
-const { fixArrayJoins, gearSizesFromPrompt, missingSlantFeedback, namesSeveralParts } = await import('../ai.js');
+const { fixArrayJoins, gearSizesFromPrompt, looksLikeEditRequest, missingSlantFeedback, namesSeveralParts } = await import('../ai.js');
+const { autoFixCallKeys } = await import('../featureScriptGeometry.js');
 const { interpret, isLocalBuildAvailable, localBuildFeatureScript } = await import('../localBuild.js');
 const { resolveKitIds } = await import('../partKit.js');
 
@@ -59,7 +60,45 @@ check('a slanted part is not flagged', missingSlantFeedback('a birdhouse with a 
 check('a checker that does not report slant is not held against the part', missingSlantFeedback('a sloped roof', { metrics: {} }) === null);
 check('"right-angled bracket" does not ask for a slant', missingSlantFeedback('a right-angled bracket', flat) === null);
 
-// 7) Build checks (need .fsgen).
+// 7) A new part described in full is not an edit of the last part, even when it says "this duct".
+const blower = 'Create a 3D CAD model of a centrifugal blower fan shroud with a tangential outlet. Main housing: A hollow cylindrical volute with an outer diameter of 80mm, height of 30mm, and wall thickness of 2.5mm. Leave the bottom open and cut a 40mm circular air intake hole centered on the top face. Outlet duct: Extrude a tangential rectangular outlet nozzle from the side of the cylinder (30mm tall x 20mm wide, 2.5mm wall thickness) extending 40mm outward. Loft the end of this rectangular duct smoothly over a 25mm distance into a circular hose barb with a 25mm outer diameter.';
+for (const [prompt, want] of [
+  [blower, false],
+  ['Design a phone stand that holds the phone at 60 degrees, with a slot for the cable that is 10mm wide', false],
+  ['make a vase that is taller than it is wide', false],
+  ['make me a spur gear', false],
+  ['give me a coffee mug', false],
+  ['A mounting plate 100 x 60 x 5 mm with four 5 mm holes 8 mm in from each corner and a 30 mm hole in the middle. The middle hole has a 2 mm chamfer and this plate has rounded corners with a 6 mm radius so it is safer to handle.', false],
+  ['make it taller', true],
+  ['make the walls thicker', true],
+  ['add a handle', true],
+  ['make a hole in the top', true],
+  ['create two slots in the base', true],
+  ['give it a 2 mm fillet', true],
+  ['make another one but twice as tall', true],
+  ['bigger', true],
+  ['same thing but with 6 holes instead', true],
+  ['create a new part like the previous part but with a lid', true],
+]) check(`${want ? 'edit' : 'new part'}: "${prompt.slice(0, 70)}"`, looksLikeEditRequest(prompt) === want);
+
+// 8) Calls written with the wrong keys ("missing required parameter").
+const keyFix = src => autoFixCallKeys(src).code;
+const rectCenter = keyFix('skRectangle(sk, "duct", { "center" : vector(0, 0) * mm, "width" : 20 * mm, "height" : 30 * mm });');
+check('skRectangle center/width/height -> corners', /"firstCorner" : \(vector\(0, 0\) \* mm\) - vector\(\(20 \* mm\) \/ 2, \(30 \* mm\) \/ 2\)/.test(rectCenter) && /"secondCorner"/.test(rectCenter), rectCenter);
+const rectCorners = keyFix('skRectangle(sk, "r", { "corner1" : vector(0, 0) * mm, "corner2" : vector(5, 5) * mm });');
+check('skRectangle corner1/corner2 -> firstCorner/secondCorner', rectCorners === 'skRectangle(sk, "r", { "firstCorner" : vector(0, 0) * mm, "secondCorner" : vector(5, 5) * mm });', rectCorners);
+const rectSize = keyFix('skRectangle(sk, "r", { "width" : w, "height" : h });');
+check('skRectangle width/height alone is centered', rectSize.includes('"firstCorner" : vector(-(w) / 2, -(h) / 2)'), rectSize);
+const rectOk = 'skRectangle(sk, "r", { "firstCorner" : a, "secondCorner" : b });';
+check('a correct skRectangle is left alone', keyFix(rectOk) === rectOk);
+const cyl = keyFix('opCylinder(context, id + "boss", { "center" : vector(0, 0, 0) * mm, "height" : 30 * mm, "diameter" : 80 * mm });');
+check('opCylinder center/height/diameter -> fCylinder', cyl === 'fCylinder(context, id + "boss", { "bottomCenter" : vector(0, 0, 0) * mm, "topCenter" : (vector(0, 0, 0) * mm) + (vector(0, 0, 1)) * (30 * mm), "radius" : (80 * mm) / 2 });', cyl);
+const circ = keyFix('skCircle(sk, "c", { "centre" : vector(1, 2) * mm, "diameter" : 25 * mm });');
+check('skCircle centre/diameter -> center/radius', circ === 'skCircle(sk, "c", { "center" : vector(1, 2) * mm, "radius" : (25 * mm) / 2 });', circ);
+const cylOk = 'fCylinder(context, id + "c", { "bottomCenter" : a, "topCenter" : b, "radius" : r });';
+check('a correct fCylinder is left alone', keyFix(cylOk) === cylOk);
+
+// 9) Build checks (need .fsgen).
 if (isLocalBuildAvailable() && existsSync(new URL('../.fsgen', import.meta.url))) {
   const bracket = await localBuildFeatureScript(readFileSync(new URL('../data/fs_examples/l_bracket_fillet_chamfer.fs', import.meta.url), 'utf8'));
   check('FS-Lite builds a part that uses qEdgeTopologyFilter', bracket.ok === true && bracket.metrics?.bodies === 1, bracket.error || bracket.skippedReason);

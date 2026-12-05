@@ -6,7 +6,7 @@ import Groq from "groq-sdk";
 import { isOnshapeConfigured, testCompileFeatureScript } from "./onshapeClient.js";
 import { simulateFeatureScript } from "./simulatorClient.js";
 import { FEATURESCRIPT_PLAN_JSON_SCHEMA, buildPlanSystemPrompt, validatePlan, compilePlanToFeatureScript } from "./planCompiler.js";
-import { autoAlignSweepProfiles, autoFixBoundTriples, autoCloseOpenProfiles, autoDeclareMissingParams, autoFilterInnerLoops, autoFixQueryFilters, autoFixRevolveAxisAlongNormal, autoFixRuntimeTypes, checkFeatureScriptGeometry } from "./featureScriptGeometry.js";
+import { autoAlignSweepProfiles, autoFixBoundTriples, autoFixCallKeys, autoCloseOpenProfiles, autoDeclareMissingParams, autoFilterInnerLoops, autoFixQueryFilters, autoFixRevolveAxisAlongNormal, autoFixRuntimeTypes, checkFeatureScriptGeometry } from "./featureScriptGeometry.js";
 import { localBuildFeatureScript } from "./localBuild.js";
 import { autoFixMixedUnits } from "./unitFixer.js";
 import { PART_KIT_PROMPT, appendAutoMerge, appendKeepLargest, autoCutOrphanCutters, autoFixCenterZ, autoFixKitTargets, ensurePartKit, guardFinishingOps, resolveKitIds, stripPartKit } from "./partKit.js";
@@ -3703,6 +3703,18 @@ function sanitizeFeatureScript(rawCode, opts = {}) {
   } catch {
     // keep the code as it was
   }
+  // Calls with the wrong keys ("missing required parameter"): skRectangle center/width/height,
+  // opCylinder, fCylinder with a diameter. Before the unit fixer, which reads fCylinder's keys.
+  try {
+    const before = code;
+    const keys = autoFixCallKeys(code);
+    if (keys.fixed.length) {
+      code = keys.code;
+      record("call_keys_fixed", before, code);
+    }
+  } catch {
+    // keep the code as it was
+  }
   // Sums that mix plain numbers with lengths ("units differ"): see unitFixer.js.
   try {
     const before = code;
@@ -6423,7 +6435,25 @@ export function looksLikeEditRequest(prompt) {
   const editVerb = /^(make|add|remove|delete|take|change|increase|decrease|reduce|raise|lower|move|shift|rotate|turn|flip|mirror|scale|resize|set|put|double|halve|extend|shorten|lengthen|widen|narrow|thicken|thin|round|fillet|chamfer|cut|drill|hollow|shell|give|replace|swap|use|attach|connect|merge|split|bend|taper|smooth|sharpen|center|align|offset|space|keep|undo|fix|enlarge|shrink)\b/;
   const refersToPart = /\b(it|its|it's|this|that|the part|same part|the same|current|existing|instead)\b/;
   const comparative = /\b(bigger|smaller|taller|shorter|wider|narrower|thicker|thinner|longer|deeper|larger|more|less|fewer)\b/;
+  const words = text.split(/\s+/).filter(Boolean);
+  // Names the earlier part outright, not just "this duct" inside a new description.
+  const namesOldPart = /\b(the (previous|existing|current|last|old) (part|model|design|one|shape)|same part|my part|you (just )?(made|built|generated)|from before)\b/;
+  // "Create a 3D model of a blower...", "make me a gear", "give me a vase": a new part, unless the
+  // thing being made is a feature such as "make a hole in the top" or "create two slots".
+  const creation = text.match(/^(create|generate|design|model|build|draw|produce|construct|sketch|write|make|give)\s+(me\s+)?(a|an|one|two|three|four|five|six|eight|ten|some|another|new|the following)\b\s*(.*)$/);
+  if (creation) {
+    if (namesOldPart.test(text)) return true;
+    if (creation[1] === "give" && !creation[2]) return true;
+    const head = creation[4].split(/\b(with|of|that|which|for|using|having|featuring)\b|[,.;:]/)[0];
+    const featureNoun = /\b(holes?|slots?|fillets?|chamfers?|cuts?|cutouts?|pockets?|grooves?|notch(es)?|recess(es)?|counterbores?|countersinks?|openings?|bevels?|ribs?|bosses|boss|threads?|engravings?|lettering)\b/;
+    if (words.length <= 20 && featureNoun.test(head)) return true;
+    // "make another one but taller", "make a bigger one": a variation of the last part.
+    if (/\b(one|copy|version|variant)\b/.test(head) && (comparative.test(text) || /\bbut\b/.test(text))) return true;
+    return false;
+  }
   if (editVerb.test(text)) return true;
+  // A long, dimensioned description is a new part even if it says "this" or "more" inside it.
+  if (words.length > 30) return namesOldPart.test(text);
   if (/^(a|an|one|two|three|four|five|six|some|another|new)\b/.test(text)) return false;
   return refersToPart.test(text) || comparative.test(text);
 }

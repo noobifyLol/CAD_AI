@@ -970,6 +970,125 @@ function rewriteCallArgs(text, name, rewrite) {
   return out + text.slice(last);
 }
 
+// `{ "a" : x, "b" : y }` -> [{ key, value }], or null when it is not a plain map literal.
+function mapEntries(mapText) {
+  const source = String(mapText || "").trim();
+  if (!source.startsWith("{") || !source.endsWith("}")) return null;
+  const inner = source.slice(1, -1).trim();
+  if (!inner) return [];
+  const entries = [];
+  for (const part of splitTopLevel(inner)) {
+    if (!part) continue;
+    const entry = part.match(/^"(\w+)"\s*:\s*([\s\S]+)$/);
+    if (!entry) return null;
+    entries.push({ key: entry[1], value: entry[2].trim() });
+  }
+  return entries;
+}
+
+function takeEntry(entries, keys) {
+  for (const key of keys) {
+    const found = entries.find(entry => entry.key === key && !entry.used);
+    if (found) { found.used = true; return found.value; }
+  }
+  return null;
+}
+
+const CENTER_KEYS = ["center", "centre", "centerPoint", "centrePoint", "midpoint", "origin", "position", "point"];
+const RECT_FIRST_KEYS = ["firstCorner", "corner1", "cornerA", "cornerOne", "firstPoint", "startPoint", "start", "p1", "point1", "pt1", "minCorner", "min", "bottomLeft", "lowerLeft", "from", "corner"];
+const RECT_SECOND_KEYS = ["secondCorner", "corner2", "cornerB", "cornerTwo", "secondPoint", "endPoint", "end", "p2", "point2", "pt2", "maxCorner", "max", "topRight", "upperRight", "to", "oppositeCorner"];
+const RECT_WIDTH_KEYS = ["width", "w", "xLength", "sizeX", "lengthX", "dx", "length"];
+const RECT_HEIGHT_KEYS = ["height", "h", "yLength", "sizeY", "lengthY", "dy", "depth"];
+const CYL_BOTTOM_KEYS = ["bottomCenter", "bottomCentre", "baseCenter", "base", "bottom", "start", "startPoint", "from", "p1", ...CENTER_KEYS];
+const CYL_TOP_KEYS = ["topCenter", "topCentre", "top", "end", "endPoint", "to", "p2"];
+
+function radiusFrom(entries) {
+  const radius = takeEntry(entries, ["radius", "r", "rad"]);
+  if (radius) return radius;
+  const diameter = takeEntry(entries, ["diameter", "dia", "d"]);
+  return diameter ? `(${diameter}) / 2` : null;
+}
+
+function renderMap(entries) {
+  return `{ ${entries.map(([key, value]) => `"${key}" : ${value}`).join(", ")} }`;
+}
+
+/**
+ * Calls the AI writes with the wrong keys, which Onshape rejects with "missing required parameter":
+ *   skRectangle with corner1/corner2, start/end, or center + width + height (-> firstCorner/secondCorner),
+ *   skCircle with a diameter or "centre",
+ *   opCylinder (not a FeatureScript function) and fCylinder with center/height/axis or a diameter
+ *   (-> fCylinder bottomCenter/topCenter/radius).
+ * A call is left as it is when its keys cannot all be worked out. Returns { code, fixed }.
+ */
+export function autoFixCallKeys(source) {
+  let text = String(source || "");
+  const fixed = [];
+  if (/\bopCylinder\s*\(/.test(text)) {
+    text = text.replace(/\bopCylinder(\s*)\(/g, "fCylinder$1(");
+    fixed.push("opCylinder -> fCylinder");
+  }
+
+  text = rewriteCallArgs(text, "skRectangle", args => {
+    if (args.length !== 3) return null;
+    const entries = mapEntries(args[2]);
+    if (!entries || (entries.some(e => e.key === "firstCorner") && entries.some(e => e.key === "secondCorner"))) return null;
+    let first = takeEntry(entries, RECT_FIRST_KEYS);
+    let second = takeEntry(entries, RECT_SECOND_KEYS);
+    if (!first || !second) {
+      const center = takeEntry(entries, CENTER_KEYS);
+      const size = takeEntry(entries, ["size", "dimensions", "extent", "extents"]);
+      let width = takeEntry(entries, RECT_WIDTH_KEYS);
+      let height = takeEntry(entries, RECT_HEIGHT_KEYS);
+      if (size && !width && !height) { width = `(${size})[0]`; height = `(${size})[1]`; }
+      if (!width || !height) return null;
+      if (center) {
+        first = `(${center}) - vector((${width}) / 2, (${height}) / 2)`;
+        second = `(${center}) + vector((${width}) / 2, (${height}) / 2)`;
+      } else if (first) {
+        second = `(${first}) + vector(${width}, ${height})`;
+      } else if (!second) {
+        first = `vector(-(${width}) / 2, -(${height}) / 2)`;
+        second = `vector((${width}) / 2, (${height}) / 2)`;
+      } else return null;
+    }
+    const keep = entries.filter(e => !e.used && e.key === "construction").map(e => [e.key, e.value]);
+    fixed.push(`skRectangle ${args[1].trim()} -> firstCorner/secondCorner`);
+    return [args[0].trim(), args[1].trim(), renderMap([["firstCorner", first], ["secondCorner", second], ...keep])];
+  });
+
+  text = rewriteCallArgs(text, "skCircle", args => {
+    if (args.length !== 3) return null;
+    const entries = mapEntries(args[2]);
+    if (!entries || (entries.some(e => e.key === "center") && entries.some(e => e.key === "radius"))) return null;
+    const center = takeEntry(entries, CENTER_KEYS);
+    const radius = radiusFrom(entries);
+    if (!center || !radius) return null;
+    const keep = entries.filter(e => !e.used && e.key === "construction").map(e => [e.key, e.value]);
+    fixed.push(`skCircle ${args[1].trim()} -> center/radius`);
+    return [args[0].trim(), args[1].trim(), renderMap([["center", center], ["radius", radius], ...keep])];
+  });
+
+  text = rewriteCallArgs(text, "fCylinder", args => {
+    if (args.length !== 3) return null;
+    const entries = mapEntries(args[2]);
+    if (!entries || ["bottomCenter", "topCenter", "radius"].every(key => entries.some(e => e.key === key))) return null;
+    const bottom = takeEntry(entries, CYL_BOTTOM_KEYS);
+    let top = takeEntry(entries, CYL_TOP_KEYS);
+    const radius = radiusFrom(entries);
+    if (!top && bottom) {
+      const length = takeEntry(entries, ["height", "length", "depth", "h"]);
+      let axis = takeEntry(entries, ["axis", "direction", "normal", "dir"]) || "vector(0, 0, 1)";
+      if (/^line\s*\(/.test(axis)) axis = `(${axis}).direction`;
+      if (length) top = `(${bottom}) + (${axis}) * (${length})`;
+    }
+    if (!bottom || !top || !radius) return null;
+    fixed.push(`fCylinder ${args[1].trim()} -> bottomCenter/topCenter/radius`);
+    return [args[0].trim(), args[1].trim(), renderMap([["bottomCenter", bottom], ["topCenter", top], ["radius", radius]])];
+  });
+  return { code: text, fixed };
+}
+
 /**
  * Dialog ranges the AI wrote wrong: isLength/isInteger bounds [min, default, max] where the
  * default lies outside min..max ("min <= default <= max"), or where a value is plain-number
