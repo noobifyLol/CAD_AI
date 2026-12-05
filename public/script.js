@@ -565,12 +565,12 @@ async function generate() {
 
   try {
     console.log('[generate] outgoing body', body);
-    const r = await fetch('/generate', {
+    const r = await readGenerateResponse(fetch('/generate', {
       method: 'POST',
       headers: getAuthHeaders(),
       body: JSON.stringify(body)
-    });
-    const data = await r.json();
+    }), progressId);
+    const data = r.data || {};
     if (!r.ok) throw new Error(data.error || 'Generation failed');
     setOutput('gen-output', data.code, 'copy-btn', data.generationId);
     setThinking('gen', data.thinking || '');
@@ -628,6 +628,36 @@ async function generate() {
     btn.textContent = 'Generate FeatureScript';
     btn.disabled = false;
   }
+}
+
+// The answer to /generate, even when the connection dropped or a proxy answered with an HTML
+// error page: the server keeps each finished answer under its progress id for a while, so this
+// asks for it there. Returns { ok, status, data } or throws a plain-language error.
+async function readGenerateResponse(request, progressId) {
+  let response = null;
+  try {
+    response = await request;
+    const text = await response.text();
+    const data = JSON.parse(text);
+    return { ok: response.ok, status: response.status, data };
+  } catch (err) {
+    console.warn('[generate] no JSON answer, asking the progress store', response?.status, err?.message);
+  }
+  const started = Date.now();
+  while (Date.now() - started < 5 * 60 * 1000) {
+    try {
+      const r = await fetch(`/progress/${progressId}`);
+      const p = r.ok ? await r.json() : null;
+      if (p && p.known === false) {
+        throw new Error('The server restarted while making your part (a new version was being deployed, or the free server ran out of memory). Please press Generate again.');
+      }
+      if (p?.done && p.result) return { ok: p.result.status < 400, status: p.result.status, data: p.result.body };
+    } catch (err) {
+      if (/server restarted/.test(err.message)) throw err;
+    }
+    await new Promise(resolve => setTimeout(resolve, 3000));
+  }
+  throw new Error(`The server did not answer${response ? ` (HTTP ${response.status})` : ''}. Please press Generate again.`);
 }
 
 // Shows the server's real steps ("Writing FeatureScript", "Test-building the part",

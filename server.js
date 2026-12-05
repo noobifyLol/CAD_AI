@@ -17,6 +17,16 @@ import { DeepcadError, assessDeepcadFit, generateDeepcadFeature, generateFromLib
 import { probeSimulator } from "./simulatorClient.js";
 
 const app = express();
+
+// One stray rejected promise (a background database write, a dropped network call) would
+// otherwise end the whole process on Node 22, cutting off every part being made at that
+// moment; the host then answers with an HTML error page. Log it and keep serving.
+process.on("unhandledRejection", (reason) => {
+  console.error("[server] unhandled rejection (kept running):", reason?.stack || reason);
+});
+process.on("uncaughtException", (err) => {
+  console.error("[server] uncaught exception (kept running):", err?.stack || err);
+});
 const PORT = Number(process.env.PORT || 10000);
 
 const supabaseUrl = process.env.SUPABASE_URL;
@@ -218,17 +228,29 @@ const progressStore = new Map();
 app.get("/progress/:id", (req, res) => {
   const now = Date.now();
   for (const [key, entry] of progressStore) if (now - entry.at > 15 * 60 * 1000) progressStore.delete(key);
-  res.json({ steps: progressStore.get(String(req.params.id).slice(0, 64))?.steps || [] });
+  const entry = progressStore.get(String(req.params.id).slice(0, 64));
+  // A finished request keeps its answer here for a while, so a page whose connection dropped
+  // (proxy timeout, network change) can still collect the part.
+  res.json({ steps: entry?.steps || [], known: Boolean(entry), done: Boolean(entry?.done), result: entry?.result || null });
 });
+
+function rememberResult(progressId, status, body) {
+  if (!progressId) return;
+  const entry = progressStore.get(progressId) || { steps: [], at: Date.now() };
+  entry.done = true;
+  entry.result = { status, body };
+  entry.at = Date.now();
+  progressStore.set(progressId, entry);
+}
 
 app.post("/generate", async (req, res) => {
   const prompt = String(req.body.prompt || "").trim();
   const history = Array.isArray(req.body.history) ? req.body.history : [];
   if (!prompt) return res.status(400).json({ error: "No prompt provided." });
 
+  const progressId = typeof req.body.progressId === "string" ? req.body.progressId.slice(0, 64) : null;
   try {
     console.log(`[/generate] body=${truncateForLog(req.body, 2000)}`);
-    const progressId = typeof req.body.progressId === "string" ? req.body.progressId.slice(0, 64) : null;
     const report = message => {
       if (!progressId) return;
       const entry = progressStore.get(progressId) || { steps: [], at: Date.now() };
@@ -252,7 +274,9 @@ app.post("/generate", async (req, res) => {
     report("Done");
     if (!result.code) {
       // Nothing that builds: say so plainly instead of returning a stand-in shape.
-      return res.status(503).json({ error: result.warnings?.[0] || "Could not make a part that builds. Please try again." });
+      const failure = { error: result.warnings?.[0] || "Could not make a part that builds. Please try again." };
+      rememberResult(progressId, 503, failure);
+      return res.status(503).json(failure);
     }
 
     // generateFeatureScript is guaranteed to return usable code at this point (it has
@@ -276,9 +300,12 @@ app.post("/generate", async (req, res) => {
       generationMode: result.generationMode,
       database: generationLog,
     }, 1500)}`);
-    res.json(generationResponse(result, generationLog, learningContext, diagnostics));
+    const answer = generationResponse(result, generationLog, learningContext, diagnostics);
+    rememberResult(progressId, 200, answer);
+    res.json(answer);
   } catch (err) {
     console.error("[/generate]", err.message);
+    rememberResult(progressId, 500, { error: err.message });
     res.status(500).json({ error: err.message });
   }
 });
