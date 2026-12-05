@@ -7619,7 +7619,17 @@ function keySlotsForStage(stage, count, affinity = "") {
 // A JSON object that was cut off (the answer hit its token limit) or carries a stray character:
 // keeps everything up to the last complete value and closes the open brackets.
 export function parseLenientJson(raw) {
-  const text = String(raw || "").replace(/<think>[\s\S]*?<\/think>/gi, "");
+  // Plain arithmetic where JSON wants a number ("default": 80 / 25.4, a mm size in inches) is
+  // worked out; only digits, dots, spaces and + - * / are touched, so nothing else is evaluated.
+  const text = String(raw || "").replace(/<think>[\s\S]*?<\/think>/gi, "")
+    .replace(/([:\[,]\s*)(-?\d+(?:\.\d+)?(?:\s*[-+*/]\s*-?\(?\d+(?:\.\d+)?\)?)+)(?=\s*[,}\]])/g, (whole, lead, expr) => {
+      try {
+        const value = Function(`"use strict"; return (${expr});`)();
+        return Number.isFinite(value) ? `${lead}${Number(value.toFixed(6))}` : whole;
+      } catch {
+        return whole;
+      }
+    });
   const direct = tryParseJson(text, null);
   if (direct && typeof direct === "object") return direct;
   const start = text.indexOf("{");
@@ -7645,7 +7655,7 @@ export function parseLenientJson(raw) {
       safeEnds.push([i + 1, stack.slice().reverse().join("")]);
     }
   }
-  for (const [end, closers] of safeEnds.reverse().slice(0, 40)) {
+  for (const [end, closers] of safeEnds.reverse().slice(0, 600)) {
     try {
       const parsed = JSON.parse(source.slice(0, end).replace(/,\s*$/, "") + closers);
       if (parsed && typeof parsed === "object") return parsed;
@@ -7678,11 +7688,16 @@ async function generateViaPlanCompiler(prompt, dims, learningContext, requestId)
       ], "openai/gpt-oss-120b", ["openai/gpt-oss-20b", COMPLEX_MODEL, FALLBACK_MODEL], {
         stage: "generation",
         affinity: `${requestId}:plan:${attempt}`,
-        maxCompletionTokens: 2560,
+        // A detailed part needs 20+ steps of ~400 characters each (every field is written out,
+        // null or not): 2560 tokens cut such plans off mid-step.
+        maxCompletionTokens: 5000,
         jsonSchema: FEATURESCRIPT_PLAN_JSON_SCHEMA,
       });
 
       const plan = parseLenientJson(raw);
+      if (!plan && process.env.GTF_DUMP_DIR) {
+        try { mkdirSync(process.env.GTF_DUMP_DIR, { recursive: true }); writeFileSync(join(process.env.GTF_DUMP_DIR, `plan_${Date.now()}_${attempt + 1}.txt`), String(raw || "")); } catch { /* diagnostics only */ }
+      }
       if (!plan) console.warn(`[AI] Plan attempt ${attempt + 1}: unreadable answer (${String(raw || "").length} chars): ${String(raw || "").slice(0, 160).replace(/\s+/g, " ")} ... ${String(raw || "").slice(-160).replace(/\s+/g, " ")}`);
       const planErrors = validatePlan(plan);
       if (planErrors.length) {

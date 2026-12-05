@@ -133,7 +133,11 @@ DESIGN RULES:
 2. Every major dimension must be a parameter (min <= default <= max, defaults matching the user's request).
 3. Position components with coordinate arithmetic; stack vertical sections using "offset:" planes.
 4. 3 to 25 steps. Keep ids short, camelCase, unique.
-5. Prefer few sketches with multiple entities over many single-entity sketches when parts share a plane.`;
+5. Prefer few sketches with multiple entities over many single-entity sketches when parts share a plane.
+6. A cutter (hole, opening, slot, bore) must pass right through the material it removes: start its sketch inside or below the solid and make its depth longer than the wall. A hole through the top of a body of height h with wall w: sketch on "offset:h - w - 0.05", depth "w + 0.1". A cutter that only touches the surface removes nothing.
+7. Every piece of one part must overlap the piece it attaches to (sink it 0.02 in or more), and all pieces are joined with boolean_union so the result is a single solid.
+8. Expressions use only parameter names, numbers and + - * / ( ): there are no loop variables (no "i") and no sin/cos of a counter. For N equally spaced holes or spokes, sketch and extrude ONE at its position, circular_pattern it, then subtract (or union) the pattern, which stands for every copy including the first: "tools":["boltRing"].
+9. A JSON number is a plain number (3.15), never arithmetic like 80 / 25.4: convert mm to inches yourself, or write the arithmetic as a string expression.`;
 }
 
 // ─── Expression handling ─────────────────────────────────────────────────────
@@ -555,6 +559,8 @@ export function compilePlanToFeatureScript(plan) {
       body.push(`            "instanceNames" : ${nmVar}`);
       body.push(`        });`);
       body.push("");
+      // The copies leave out the original: a pattern's id stands for every instance.
+      booleanResultAliases.set(step.id, [...new Set([...aliasesOf(step.target), step.id])]);
     }
   }
 
