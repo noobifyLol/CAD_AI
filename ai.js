@@ -342,10 +342,11 @@ const EXAMPLE_FILLER = new Set(("a an the one some me my please make create desi
 const EXAMPLE_PRIMITIVES = new Set("box cube block cuboid cylinder plate disc disk tube pipe rod bar ring".split(" "));
 
 export function plainCuratedExample(prompt) {
-  const text = String(prompt || "").toLowerCase();
+  // A motor size like "NEMA 17" is part of the name, not a dimension.
+  const text = String(prompt || "").toLowerCase().replace(/\bnema\s*-?\s*\d+\b/g, "nema");
   if (/\d/.test(text)) return null;
-  const asked = text.replace(/[^a-z\s-]/g, " ").split(/\s+/).filter(Boolean).filter(w => !EXAMPLE_FILLER.has(w));
-  if (!asked.length || asked.length > 3) return null;
+  const asked = text.replace(/[^a-z\s-]/g, " ").split(/[\s-]+/).filter(Boolean).filter(w => !EXAMPLE_FILLER.has(w));
+  if (!asked.length || asked.length > 4) return null;
   const singular = w => (w.length > 3 && w.endsWith("s") && !w.endsWith("ss") ? w.slice(0, -1) : w);
   const last = asked[asked.length - 1];
   if (EXAMPLE_PRIMITIVES.has(last) || EXAMPLE_PRIMITIVES.has(singular(last))) return null;
