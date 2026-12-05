@@ -192,6 +192,29 @@ const STAGE_API_KEY_ENV = {
 };
 const groqClientCache = new Map();
 const stageCursor = new Map();
+// Keys Groq rejected as invalid or expired (401). Their slots hand requests to the next live key,
+// so the slot labels (and the org each slot belongs to) stay the same for the others.
+const deadGroqKeys = new Set();
+
+function isDeadKeyError(err) {
+  const text = `${err?.status || ""} ${err?.message || ""} ${err?.error?.error?.code || ""}`;
+  return Number(err?.status) === 401 || /401.*(invalid_api_key|expired_api_key|Invalid API Key)|invalid_api_key|expired_api_key/i.test(text);
+}
+
+function markKeyDead(credential, err) {
+  if (!credential?.apiKey || deadGroqKeys.has(credential.apiKey) || !isDeadKeyError(err)) return false;
+  deadGroqKeys.add(credential.apiKey);
+  console.warn(`[Groq] Key slot ${credential.slotLabel} was rejected as invalid or expired; its requests go to the next working key from now on. Replace that key in the environment.`);
+  return true;
+}
+
+export function deadGroqKeySlots() {
+  try {
+    return getStageKeyPool("generation").map((key, index) => deadGroqKeys.has(key) ? `k${index + 1}` : null).filter(Boolean);
+  } catch {
+    return [];
+  }
+}
 let cachedFsExampleLibrary = null;
 let cachedOmniSummaryText = null;
 let cachedSourceKnowledgeRows = null;
@@ -268,12 +291,19 @@ function pickStageCredential(stage = "generation", affinity = "", keySlot = null
     stageCursor.set(stage, current + 1);
   }
 
+  const chosen = slotIndex;
+  for (let step = 0; step < pool.length && deadGroqKeys.has(pool[slotIndex]); step += 1) {
+    slotIndex = (slotIndex + 1) % pool.length;
+  }
+  const redirected = slotIndex !== chosen;
   return {
     apiKey: pool[slotIndex],
     slotIndex,
-    slotLabel: requestedSlot && /^k\d+$/i.test(String(requestedSlot))
-      ? String(requestedSlot).toLowerCase()
-      : `${stage}-slot-${slotIndex + 1}`,
+    slotLabel: redirected
+      ? `k${slotIndex + 1}`
+      : requestedSlot && /^k\d+$/i.test(String(requestedSlot))
+        ? String(requestedSlot).toLowerCase()
+        : `${stage}-slot-${slotIndex + 1}`,
     poolSize: pool.length,
   };
 }
@@ -574,6 +604,8 @@ export function getModelConfig() {
     candidateCount: CAD_CANDIDATE_COUNT,
     retrievalWorkers: CAD_RETRIEVAL_WORKERS,
     sharedKeyCount,
+    // Slots whose key Groq rejected as invalid or expired since the server started.
+    deadKeySlots: deadGroqKeySlots(),
     stageKeyCounts: {
       dimensions: safeStageKeyCount("dimensions"),
       planning: safeStageKeyCount("planning"),
@@ -675,6 +707,7 @@ async function callGroqVisionLLM(messages, model = VISION_MODEL, options = {}) {
 
     return content;
   } catch (err) {
+    markKeyDead(credential, err);
     console.error("[Groq Vision] request failed", {
       message: err?.message || String(err),
       name: err?.name,
@@ -821,6 +854,7 @@ async function callGroqTextLLM(messagesOrPrompt, model = TEXT_MODEL, options = {
       console.warn(`[Groq Text] strict JSON check failed on stage=${stage}; recovering the ${failedGeneration.length}-character answer it carried.`);
       return failedGeneration;
     }
+    markKeyDead(credential, err);
     logFetchError("Groq Text", err, {
       model,
       stage,
@@ -992,7 +1026,8 @@ function computeInitialKeySlot(stage, affinity, poolSize) {
 // an unprobed (unknown) org, since that might turn out to be a fresh one too. Returns
 // null once nothing untried remains — that's the signal to give up on this model.
 function pickUntriedOrgSlot(poolSize, triedSlots, triedOrgs) {
-  const candidates = FIXED_KEY_SLOT_SEQUENCE.slice(0, poolSize).filter(slot => !triedSlots.has(slot));
+  const dead = new Set(deadGroqKeySlots());
+  const candidates = FIXED_KEY_SLOT_SEQUENCE.slice(0, poolSize).filter(slot => !triedSlots.has(slot) && !dead.has(slot));
   const knownFreshOrg = candidates.find(slot => {
     const org = keySlotOrgCache.get(slot);
     return org && !triedOrgs.has(org);
