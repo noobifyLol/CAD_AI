@@ -240,6 +240,8 @@ function codeGenerationFallbackModels(primaryModel = CODE_GENERATION_MODEL) {
   return uniqueStrings([
     COMPLEX_MODEL,
     DEFAULT_CODE_GENERATION_MODEL,
+    // Its own 8000 tokens a minute per org; qwen's 1000 output tokens a minute cannot hold a file.
+    DEFAULT_FAST_MODEL,
     FALLBACK_MODEL,
     TEXT_MODEL,
     EXTRA_CODE_FALLBACK_MODEL,
