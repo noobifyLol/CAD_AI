@@ -182,6 +182,42 @@ if (blower.ok && isLocalBuildAvailable()) {
     : (failures += 1, `FAIL blower build: ${JSON.stringify(build.metrics || build.error)}`));
 }
 
+// A detailed spec's plan: 17 parameters (3 become numbers), a bound written as "30 / 25.4",
+// corners written as [x, y, 0] and [[x, y]]. normalizePlan repairs all of it.
+{
+  const { normalizePlan } = await import("../planCompiler.js");
+  const params = Array.from({ length: 17 }, (_, i) => ({ name: "p" + i, label: "P" + i, kind: "length", min: 0.1, default: i === 3 ? "30 / 25.4" : 1 + i / 10, max: 5 }));
+  const manyPlan = normalizePlan({ featureName: "manyParams", featureLabel: "Many Params", parameters: params, steps: [
+    { ...nullStep, op: "sketch", id: "sk", plane: "base", entities: [{ type: "rectangle", id: "r", corner1: [0, 0, 0], corner2: [["p0 + p1", "p2"]] }] },
+    { ...nullStep, op: "extrude", id: "body", sketch: "sk", value: "p3 + p4 + p5 + p6 + p7 + p8 + p9 + p10 + p11 + p12 + p13 + p14 + p15 + p16 - p16" },
+  ] });
+  const manyErrors = validatePlan(manyPlan);
+  const many = manyErrors.length ? { ok: false } : compilePlanToFeatureScript(manyPlan);
+  const manyBuild = many.ok && isLocalBuildAvailable() ? await localBuildFeatureScript(many.code) : null;
+  const box = manyBuild?.metrics?.bbox_mm || [];
+  console.log(manyPlan.parameters.length === 14 && !manyErrors.length && many.ok && (!manyBuild || (Math.abs(box[3] - 53.34) < 0.01 && Math.abs(box[5] - 624.36) < 0.05))
+    ? "PASS a plan with 17 parameters, an arithmetic bound and 3D corners is repaired and builds at the same size"
+    : (failures += 1, `FAIL plan repair: ${JSON.stringify(manyErrors.slice(0, 2))} ${JSON.stringify(box)}`));
+}
+
+// Parts a request names that the plan has no step for (the NEMA 17 bracket lost its gussets,
+// fillets and counterbores); "without a handle" / "no fillets" are not asked for.
+{
+  const { missingNamedParts } = await import("../planCompiler.js");
+  const nema = "NEMA 17 stepper motor L-bracket: 50 x 50 x 4 mm base plate with four counterbored M4 holes, a 50 x 55 x 4 mm upright plate, two triangular gussets between base and upright, 1.5 mm fillets on the outer edges.";
+  const stepsOf = ids => ({ steps: ids.map(([op, id]) => ({ op, id })) });
+  for (const [prompt, plan, want] of [
+    [nema, stepsOf([["sketch", "baseSk"], ["extrude", "base"], ["extrude", "upright"], ["boolean_union", "join"]]), "gussets,fillets,counterbores"],
+    [nema, stepsOf([["extrude", "gussetL"], ["fillet", "round"], ["extrude", "cboreCut"]]), ""],
+    ["a mug without a handle", stepsOf([["revolve", "body"]]), ""],
+    ["a mug with a handle, no fillets", stepsOf([["revolve", "body"]]), "handle"],
+    ["a plate with chamfered edges and 4 holes", stepsOf([["extrude", "plate"], ["chamfer", "edges"]]), ""],
+  ]) {
+    const got = missingNamedParts(prompt, plan).join(",");
+    console.log(got === want ? `PASS named parts: "${prompt.slice(0, 40)}" -> [${got}]` : (failures += 1, `FAIL named parts: "${prompt.slice(0, 40)}" gave [${got}], want [${want}]`));
+  }
+}
+
 // Real Onshape compile check
 if (isOnshapeConfigured()) {
   for (const [name, code] of Object.entries(compiledById)) {

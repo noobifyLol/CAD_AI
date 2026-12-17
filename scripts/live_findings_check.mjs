@@ -4,8 +4,8 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { visibleStdNames } from './build_std_names.mjs';
 
-const { fixArrayJoins, flipMissedCutters, gearSizesFromPrompt, looksLikeEditRequest, missingSlantFeedback, namesSeveralParts, parseLenientJson } = await import('../ai.js');
-const { autoFixCallKeys, autoFixUnitAliases } = await import('../featureScriptGeometry.js');
+const { fixArrayJoins, flipMissedCutters, gearSizesFromPrompt, looksLikeEditRequest, missingSlantFeedback, namesSeveralParts, parseLenientJson, statedHeightFeedback } = await import('../ai.js');
+const { autoFixCallKeys, autoFixRuntimeTypes, autoFixUnitAliases } = await import('../featureScriptGeometry.js');
 const { interpret, isLocalBuildAvailable, localBuildFeatureScript } = await import('../localBuild.js');
 const { resolveKitIds } = await import('../partKit.js');
 
@@ -115,9 +115,34 @@ const flippedPlan = flipMissedCutters(cutPlan, 'opBoolean "cutIntake" (SUBTRACTI
 check('a missed cutter moves back by its depth', flippedPlan?.steps[2].plane === 'offset:(h) - (wall + 0.1)' && flippedPlan.steps[0].plane === 'base', JSON.stringify(flippedPlan?.steps));
 check('no note, no change', flipMissedCutters(cutPlan, '') === null);
 check('80 / 25.4 in a plan is read as a number', parseLenientJson('{"default": 80 / 25.4, "s": "1 / 2"}')?.default === 3.149606);
+{
+  const repeated = parseLenientJson('{"steps": [{"entities": [{"type": "rectangle", "corner1": ["-w/2", "-w/2"], "corner2": ["w/2", "w/2"], "radius": null, "corner1": null, "corner2": null, "note": "a, \\"b\\"", "points": null}]}], "x": {"corner1": null}}');
+  const entity = repeated?.steps?.[0]?.entities?.[0];
+  check('a key repeated as null after its value keeps the value (NEMA 17 plan, 2026-12-17)', JSON.stringify(entity?.corner1) === '["-w/2","-w/2"]' && JSON.stringify(entity?.corner2) === '["w/2","w/2"]' && entity?.radius === null && entity?.note === 'a, "b"' && repeated?.x?.corner1 === null, JSON.stringify(repeated));
+}
+{
+  // Free-model candidates, 2026-12-17: arrays joined with +, an Id plus a number, a plane at plain numbers.
+  check('arrays joined with + inside a call become concatenateArrays', fixArrayJoins('var all = qUnion(baseIds + [qCreatedBy(id + "pilot", EntityType.BODY)] + m3Ids);') === 'var all = qUnion(concatenateArrays([baseIds, [qCreatedBy(id + "pilot", EntityType.BODY)], m3Ids]));');
+  check('a sum of names (maybe numbers) is left alone', fixArrayJoins('var n = a + b;\nvar s = [1, 2][0] + 3;') === 'var n = a + b;\nvar s = [1, 2][0] + 3;');
+  const runtime = autoFixRuntimeTypes('kitCylinder(context, id + ("baseHole" ~ sx) + sy, p, 1, 2);\nopExtrude(context, id + ("rib" ~ i) + "cut", {});\nvar a = plane(vector(0, 0, 0), Z_DIRECTION);\nvar c = plane(vector(0, 0, 2.5), Z_DIRECTION);\nvar d = plane(vector(0, 0, 1) * inch, Z_DIRECTION);').code;
+  check('id + ("name" ~ a) + b joins b into the name', runtime.includes('id + ("baseHole" ~ sx ~ sy)') && runtime.includes('id + ("rib" ~ i) + "cut"'), runtime);
+  check('a plane at plain numbers gets a unit', runtime.includes('plane(WORLD_ORIGIN, Z_DIRECTION)') && runtime.includes('plane(vector(0, 0, 2.5) * inch, Z_DIRECTION)') && runtime.includes('plane(vector(0, 0, 1) * inch, Z_DIRECTION)'), runtime);
+}
 check('a plan cut off mid-step keeps its complete steps', parseLenientJson('{"steps": [{"op": "sketch", "id": "a"}, {"op": "extrude", "va')?.steps?.length === 1);
 
-// 10) Build checks (need .fsgen).
+// 10) A stated height the part falls far short of: the NEMA 17 bracket's upright plate was laid
+//     flat on the base (11.5 mm tall, hole "at Z = 30 mm").
+{
+  const tall = h => ({ metrics: { bbox_mm: [0, 0, 0, 50, 50, h] } });
+  const nema = 'a 50 x 50 x 4 mm base plate, a 50 x 55 x 4 mm upright plate with a 22.5 mm pilot hole at Z = 30 mm';
+  const volute = 'a hollow cylindrical volute with an outer diameter of 80mm, height of 30mm';
+  for (const [prompt, height, flagged] of [[nema, 11.5, true], [nema, 55, false], ['a vase 20 cm tall', 60, true], ['a vase 20 cm tall', 200, false],
+    [volute, 5, true], [volute, 35, false], ['a 3 inch tall pen holder', 30, true], ['a 3 inch tall pen holder', 70, false], ['a hex nut', 5, false], ['a gear 10 mm thick with 20 teeth', 10, false]]) {
+    check(`stated height: "${prompt.slice(-34)}" at ${height} mm ${flagged ? 'is flagged' : 'is fine'}`, Boolean(statedHeightFeedback(prompt, tall(height))) === flagged);
+  }
+}
+
+// 11) Build checks (need .fsgen).
 if (isLocalBuildAvailable() && existsSync(new URL('../.fsgen', import.meta.url))) {
   const bracket = await localBuildFeatureScript(readFileSync(new URL('../data/fs_examples/l_bracket_fillet_chamfer.fs', import.meta.url), 'utf8'));
   check('FS-Lite builds a part that uses qEdgeTopologyFilter', bracket.ok === true && bracket.metrics?.bodies === 1, bracket.error || bracket.skippedReason);

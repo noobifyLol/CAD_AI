@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import Groq from "groq-sdk";
 import { isOnshapeConfigured, testCompileFeatureScript } from "./onshapeClient.js";
 import { simulateFeatureScript } from "./simulatorClient.js";
-import { FEATURESCRIPT_PLAN_JSON_SCHEMA, buildPlanSystemPrompt, normalizePlan, validatePlan, compilePlanToFeatureScript } from "./planCompiler.js";
+import { FEATURESCRIPT_PLAN_JSON_SCHEMA, buildPlanSystemPrompt, normalizePlan, validatePlan, compilePlanToFeatureScript, missingNamedParts } from "./planCompiler.js";
 import { autoAlignSweepProfiles, autoFixBoundTriples, autoFixCallKeys, autoFixUnitAliases, autoCloseOpenProfiles, autoDeclareMissingParams, autoFilterInnerLoops, autoFixQueryFilters, autoFixRevolveAxisAlongNormal, autoFixRuntimeTypes, checkFeatureScriptGeometry } from "./featureScriptGeometry.js";
 import { localBuildFeatureScript } from "./localBuild.js";
 import { autoFixMixedUnits } from "./unitFixer.js";
@@ -1279,6 +1279,7 @@ async function chat(messages, model = TEXT_MODEL, fallbackModels = null, options
     const triedSlots = new Set();
     const triedOrgs = new Set();
     let waitedForModel = false;
+    let loweredEffort = false;
 
     for (let attempt = 0; attempt < MAX_ATTEMPTS_PER_MODEL + 2; attempt += 1) {
       // Skip slots whose org is known to be daily-exhausted (TPD) for this model —
@@ -1338,6 +1339,26 @@ async function chat(messages, model = TEXT_MODEL, fallbackModels = null, options
           // is pure waste. Move straight to the next fallback model.
           console.warn(`[AI] Request cannot fit ${candidate} (prompt ~${promptTokens} tokens vs ${reportedLimit} TPM limit); trying next fallback model.`);
           break;
+        }
+
+        // A strict-JSON answer that came back empty or broken at medium/high reasoning: the
+        // reasoning used up the budget. The same model at "low" usually writes it in full;
+        // the next fallback (qwen, 1000 output tokens a minute) cannot.
+        if (/json_validate_failed/.test(message) && ["medium", "high"].includes(attemptOptions.reasoningEffort) && !loweredEffort) {
+          loweredEffort = true;
+          console.warn(`[AI] ${candidate} at ${attemptOptions.reasoningEffort} reasoning gave no valid JSON; retrying at low.`);
+          attemptOptions = { ...attemptOptions, reasoningEffort: "low", keySlot: pickUntriedOrgSlot(poolSize, triedSlots, triedOrgs) || attemptOptions.keySlot };
+          continue;
+        }
+
+        // A key Groq no longer accepts (401): use another live key before giving up the model.
+        if (isDeadKeyError(err)) {
+          const nextSlot = pickUntriedOrgSlot(poolSize, triedSlots, triedOrgs);
+          if (nextSlot) {
+            console.warn(`[AI] Key ${attemptOptions.keySlot} is invalid or expired; trying key ${nextSlot}.`);
+            attemptOptions = { ...attemptOptions, keySlot: nextSlot };
+            continue;
+          }
         }
 
         if (rateLimited) {
@@ -3453,6 +3474,92 @@ function stripLengthUnitsInsideVectors(code, record = () => {}) {
 
 // FeatureScript joins arrays only with concatenateArrays([a, b]). Models write list + [item],
 // list += [item], or concatenateArrays(a, b), and a TV request lost three attempts to it.
+/** [start, end] of each top-level `+` term in expr, or null when brackets do not balance. */
+function plusTerms(expr) {
+  const terms = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < expr.length; i += 1) {
+    const ch = expr[i];
+    if (ch === '"') {
+      i += 1;
+      while (i < expr.length && expr[i] !== '"') i += expr[i] === "\\" ? 2 : 1;
+    } else if ("([{".includes(ch)) depth += 1;
+    else if (")]}".includes(ch)) depth -= 1;
+    else if (ch === "+" && depth === 0) {
+      terms.push(expr.slice(start, i));
+      start = i + 1;
+    }
+  }
+  if (depth !== 0) return null;
+  terms.push(expr.slice(start));
+  return terms;
+}
+
+/**
+ * qUnion(cutIds + [qCreatedBy(id + "pilot", EntityType.BODY)] + m3Ids): "+" does not join
+ * arrays ("use concatenateArrays([a, b]) to join arrays"). A sum whose terms are all array
+ * literals or plain names, at least one of them a literal, becomes concatenateArrays([...]).
+ */
+function joinArraySums(code) {
+  let text = code;
+  const isArrayLiteral = term => term.startsWith("[") && matchingBracket(term, 0) === term.length - 1;
+  const rewrite = expr => {
+    const terms = plusTerms(expr);
+    if (!terms || terms.length < 2) return null;
+    const trimmed = terms.map(term => term.trim());
+    if (!trimmed.some(isArrayLiteral) || !trimmed.every(term => isArrayLiteral(term) || /^[A-Za-z_][\w.]*$/.test(term))) return null;
+    return `concatenateArrays([${trimmed.join(", ")}])`;
+  };
+  // Call arguments: name(a + [b], ...).
+  for (let guard = 0; guard < 40; guard += 1) {
+    let changed = false;
+    const head = /\b[A-Za-z_]\w*\s*\(/g;
+    let match;
+    while ((match = head.exec(text))) {
+      const open = match.index + match[0].length - 1;
+      const close = matchingParen(text, open);
+      if (close < 0) continue;
+      const args = splitTopLevelArgs(text.slice(open + 1, close));
+      const fixed = args.map(arg => {
+        const lead = arg.match(/^\s*/)[0];
+        const trail = arg.match(/\s*$/)[0];
+        const joined = rewrite(arg.trim());
+        return joined ? lead + joined + trail : arg;
+      });
+      if (fixed.some((arg, k) => arg !== args[k])) {
+        text = text.slice(0, open + 1) + fixed.join(",") + text.slice(close);
+        changed = true;
+        break;
+      }
+    }
+    if (!changed) break;
+  }
+  // Assignments: var all = a + [b];
+  return text.replace(/(\b(?:var\s+)?[A-Za-z_]\w*\s*=(?!=)\s*)([^;{}]+?)(\s*;)/g, (whole, lead, expr, end) => {
+    if (!/\[/.test(expr)) return whole;
+    const joined = rewrite(expr.trim());
+    return joined ? `${lead}${joined}${end}` : whole;
+  });
+}
+
+/** Index of the "]" that closes the "[" at `open`, or -1. Skips strings. */
+function matchingBracket(text, open) {
+  let depth = 0;
+  for (let i = open; i < text.length; i += 1) {
+    const ch = text[i];
+    if (ch === '"') {
+      i += 1;
+      while (i < text.length && text[i] !== '"') i += text[i] === "\\" ? 2 : 1;
+    } else if ("([{".includes(ch)) depth += 1;
+    else if (")]}".includes(ch)) {
+      depth -= 1;
+      if (depth === 0) return ch === "]" ? i : -1;
+    }
+  }
+  return -1;
+}
+
 export function fixArrayJoins(code) {
   let text = String(code || "");
   const join = /\b([A-Za-z_]\w*)\s*(?:=\s*\1\s*\+|\+=)\s*\[/g;
@@ -3469,6 +3576,7 @@ export function fixArrayJoins(code) {
     if (close < 0 || !/^\s*;/.test(text.slice(close + 1))) continue;
     text = `${text.slice(0, match.index)}${match[1]} = concatenateArrays([${match[1]}, ${text.slice(open, close + 1)}])${text.slice(close + 1)}`;
   }
+  text = joinArraySums(text);
   const call = /\bconcatenateArrays\s*\(/g;
   while ((match = call.exec(text))) {
     const open = match.index + match[0].length - 1;
@@ -7311,12 +7419,38 @@ function sizeMismatchFeedback(brief, build) {
     + "scale the parameter defaults and positions so the part has the real size and proportions.";
 }
 
+/**
+ * Heights the prompt states outright ("55 mm tall", "height of 30mm", "at Z = 30 mm") against
+ * the part's height. A part far shorter than a stated height has its vertical piece laid flat:
+ * an upright plate sketched on a plane parallel to the base stacks on it instead of standing.
+ */
+export function statedHeightFeedback(prompt, build) {
+  const box = build?.metrics?.bbox_mm;
+  if (!Array.isArray(box) || box.length !== 6) return null;
+  const toMm = (value, unit) => Number(value) * (/^c/i.test(unit) ? 10 : /^(in|")/i.test(unit) ? 25.4 : 1);
+  const unit = String.raw`(mm|millimet(?:er|re)s?|cm|centimet(?:er|re)s?|in(?:ch(?:es)?)?\b|")`;
+  const heights = [];
+  const text = String(prompt || "");
+  for (const m of text.matchAll(new RegExp(String.raw`(\d+(?:\.\d+)?)\s*-?\s*${unit}\s*(?:tall|high)\b`, "gi"))) heights.push([toMm(m[1], m[2]), m[0]]);
+  for (const m of text.matchAll(new RegExp(String.raw`\b(?:height|tall)\s*(?:of|:|=|is)?\s*(\d+(?:\.\d+)?)\s*${unit}`, "gi"))) heights.push([toMm(m[1], m[2]), m[0]]);
+  for (const m of text.matchAll(new RegExp(String.raw`\bz\s*(?:=|of)\s*(\d+(?:\.\d+)?)\s*${unit}`, "gi"))) heights.push([toMm(m[1], m[2]), m[0]]);
+  if (!heights.length) return null;
+  const [want, phrase] = heights.sort((a, b) => b[0] - a[0])[0];
+  const got = box[5] - box[2];
+  if (!(want > 0) || got >= 0.7 * want) return null;
+  return `The request says "${phrase.trim()}", but the whole part is only ${Math.round(got * 10) / 10} mm tall, so something that should stand up `
+    + "was laid flat. An upright, vertical or side plate, wall or rib must be sketched on a vertical plane (in a plan: a side: or front: "
+    + "plane) or extruded upward from the base, not on a plane parallel to the base, where it just stacks on top.";
+}
+
 function designIssueFeedback(prompt, strict, brief = "") {
   const build = strict.localBuild;
   if (!build || build.ok !== true) return null;
   const issues = [...(build.notes || [])];
   const sizeIssue = sizeMismatchFeedback(brief, build);
   if (sizeIssue) issues.push(sizeIssue);
+  const heightIssue = statedHeightFeedback(prompt, build);
+  if (heightIssue) issues.unshift(heightIssue);
   const slantIssue = missingSlantFeedback(prompt, build);
   if (slantIssue) issues.unshift(slantIssue);
   const box = build.metrics?.bbox_mm;
@@ -7618,10 +7752,54 @@ function keySlotsForStage(stage, count, affinity = "") {
 // precise enough for a single feedback retry to usually converge.
 // A JSON object that was cut off (the answer hit its token limit) or carries a stray character:
 // keeps everything up to the last complete value and closes the open brackets.
+/**
+ * Removes `"key": null` where the same object already gave that key a value. The plan model
+ * fills in the fields an entity needs and then repeats the whole null template after them
+ * ("corner1": [...], ..., "corner1": null); JSON keeps the last copy, which threw the values away.
+ */
+export function dropShadowedNulls(text) {
+  const frames = [];
+  const cuts = [];
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    const top = frames[frames.length - 1];
+    if (ch === '"') {
+      let j = i + 1;
+      while (j < text.length && text[j] !== '"') j += text[j] === "\\" ? 2 : 1;
+      if (top?.type === "{" && top.expectKey) {
+        top.expectKey = false;
+        const key = text.slice(i + 1, j);
+        let k = j + 1;
+        while (/\s/.test(text[k] || "")) k += 1;
+        if (text[k] === ":") {
+          k += 1;
+          while (/\s/.test(text[k] || "")) k += 1;
+          if (text.startsWith("null", k) && !/\w/.test(text[k + 4] || "")) {
+            if (top.keys.has(key) && top.lastComma >= 0) cuts.push([top.lastComma, k + 4]);
+          } else {
+            top.keys.add(key);
+          }
+        }
+      }
+      i = j;
+      continue;
+    }
+    if (ch === "{") frames.push({ type: "{", keys: new Set(), expectKey: true, lastComma: -1 });
+    else if (ch === "[") frames.push({ type: "[" });
+    else if (ch === "}" || ch === "]") frames.pop();
+    else if (ch === "," && top?.type === "{") { top.expectKey = true; top.lastComma = i; }
+  }
+  if (!cuts.length) return text;
+  let out = "";
+  let pos = 0;
+  for (const [start, end] of cuts) { out += text.slice(pos, start); pos = end; }
+  return out + text.slice(pos);
+}
+
 export function parseLenientJson(raw) {
   // Plain arithmetic where JSON wants a number ("default": 80 / 25.4, a mm size in inches) is
   // worked out; only digits, dots, spaces and + - * / are touched, so nothing else is evaluated.
-  const text = String(raw || "").replace(/<think>[\s\S]*?<\/think>/gi, "")
+  const text = dropShadowedNulls(String(raw || "").replace(/<think>[\s\S]*?<\/think>/gi, ""))
     .replace(/([:\[,]\s*)(-?\d+(?:\.\d+)?(?:\s*[-+*/]\s*-?\(?\d+(?:\.\d+)?\)?)+)(?=\s*[,}\]])/g, (whole, lead, expr) => {
       try {
         const value = Function(`"use strict"; return (${expr});`)();
@@ -7693,6 +7871,7 @@ async function generateViaPlanCompiler(prompt, dims, learningContext, requestId)
   const MAX_PLAN_ATTEMPTS = 2;
   let feedback = null;
   let setAside = null; // a built plan with a problem, kept in case nothing better comes
+  let incomplete = null; // a verified plan that leaves out parts the request names
   for (let attempt = 0; attempt < MAX_PLAN_ATTEMPTS; attempt += 1) {
     try {
       const userLines = [
@@ -7717,9 +7896,11 @@ async function generateViaPlanCompiler(prompt, dims, learningContext, requestId)
         // A detailed part needs 20+ steps of ~400 characters each (every field is written out,
         // null or not): 2560 tokens cut such plans off mid-step.
         maxCompletionTokens: 5000,
-        // The plan is short to write but needs thought (which face opens, where each piece
-        // attaches); at "low" whole components of a detailed spec were left out.
-        reasoningEffort: process.env.PLAN_REASONING_EFFORT || "medium",
+        // "medium" (tried for detailed specs) failed Groq's strict JSON check on 3 of 3 tries for
+        // the NEMA 17 bracket (2026-12-17): the reasoning ate the budget and the plan came back
+        // empty or cut off, each failure costing most of an org's 8000 tokens per minute. "low"
+        // wrote the whole plan in 7 s. The plan rules carry what medium was meant to add.
+        reasoningEffort: process.env.PLAN_REASONING_EFFORT || "low",
         jsonSchema: FEATURESCRIPT_PLAN_JSON_SCHEMA,
       });
 
@@ -7787,8 +7968,7 @@ async function generateViaPlanCompiler(prompt, dims, learningContext, requestId)
         continue;
       }
       if (strict.ok) {
-        console.log(`[AI] Plan compiler: verified candidate on attempt ${attempt + 1} (${plan.steps.length} steps${describeBuildChecks(strict)}).`);
-        return {
+        const verified = {
           candidateId: "plan_compiler",
           ok: true,
           featureName: compiled.featureName,
@@ -7801,12 +7981,32 @@ async function generateViaPlanCompiler(prompt, dims, learningContext, requestId)
           strict,
           iteration: attempt,
         };
+        // Parts the request names but the plan has no step for (the NEMA 17 bracket came back
+        // without its gussets, fillets and counterbores): one more round with the list. The
+        // plan is kept, since the free-form generator does worse on such specs than a plan
+        // that is merely missing a detail.
+        const missing = missingNamedParts(prompt, plan);
+        if (missing.length && (!incomplete || missing.length < incomplete.missing.length)) incomplete = { result: verified, missing };
+        if (missing.length && attempt + 1 < MAX_PLAN_ATTEMPTS) {
+          console.log(`[AI] Plan built but leaves out the ${missing.join(", ")} the request names; asking once more.`);
+          feedback = [{ message: `The plan built, but it leaves out the ${missing.join(", ")} the request names. Add a step for each `
+            + `(put the word in the step id, for example "gussetLeft", and use a "fillet" or "chamfer" op for those), and keep every other step the same.` }];
+          continue;
+        }
+        const chosen = missing.length && incomplete && incomplete.missing.length < missing.length ? incomplete : (missing.length ? { result: verified, missing } : null);
+        const result = chosen ? { ...chosen.result, missingParts: chosen.missing } : verified;
+        console.log(`[AI] Plan compiler: verified candidate on attempt ${result.iteration + 1} (${plan.steps.length} steps${describeBuildChecks(result.strict)}${chosen ? `; still without ${chosen.missing.join(", ")}` : ""}).`);
+        return result;
       }
       feedback = [...strict.blockingIssues, ...strict.fatalIssues].map(issue => ({ message: issue.message }));
-      console.warn(`[AI] Plan attempt ${attempt + 1}: compiled code failed validation (${feedback.length} issue(s)).`);
+      console.warn(`[AI] Plan attempt ${attempt + 1}: compiled code failed validation (${feedback.length} issue(s)): ${String(feedback[0]?.message || "").slice(0, 200)}`);
     } catch (err) {
       console.warn(`[AI] Plan attempt ${attempt + 1} threw: ${String(err?.message || err).slice(0, 160)}`);
     }
+  }
+  if (incomplete) {
+    console.log(`[AI] Plan compiler: keeping the attempt ${incomplete.result.iteration + 1} plan, which builds but leaves out the ${incomplete.missing.join(", ")}.`);
+    return { ...incomplete.result, missingParts: incomplete.missing };
   }
   return setAside;
 }
@@ -8432,6 +8632,10 @@ export async function generateFeatureScript(prompt, options = {}) {
         : `Check this part before using it: ${String(bestCandidate.designIssue).replace(/^The part built, but it is not right yet\.\s*/, "").replace(/\s*Keep everything else the same\.$/, "").slice(0, 260)}`);
     }
     let omissions = [];
+    if (bestCandidate?.ok && bestCandidate.missingParts?.length) {
+      omissions.push(`This part leaves out the ${bestCandidate.missingParts.join(", ")} named in the request; add them in Onshape or try generating again.`);
+      warnings.push(omissions[omissions.length - 1]);
+    }
     const recoveryCaution = strict => {
       if (!strict?.ok) return null;
       const loose = looseBodiesFeedback(prompt, strict);
@@ -9682,3 +9886,6 @@ Describe: part name and function, shape type, all visible dimensions in inches, 
   const generated = await generateFeatureScript(combinedPrompt, options);
   return { description: descRaw, visionUnavailable, ...generated };
 }
+
+// For regression scripts: the full deterministic repair chain applied to every candidate.
+export { sanitizeFeatureScriptOption2 };

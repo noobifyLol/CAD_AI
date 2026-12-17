@@ -66,6 +66,29 @@ function isWrapped(text) {
   return text.startsWith("(") && closingIndex(text, 0) === text.length - 1;
 }
 
+/** [whenTrue, whenFalse] of a top-level `cond ? a : b`, or null. */
+function splitTernary(expr) {
+  let depth = 0;
+  let question = -1;
+  let pending = 0;
+  for (let i = 0; i < expr.length; i += 1) {
+    const ch = expr[i];
+    if (ch === '"') {
+      i += 1;
+      while (i < expr.length && expr[i] !== '"') i += expr[i] === "\\" ? 2 : 1;
+    } else if ("([{".includes(ch)) depth += 1;
+    else if (")]}".includes(ch)) depth -= 1;
+    else if (depth === 0 && ch === "?") {
+      if (question < 0) question = i;
+      pending += 1;
+    } else if (depth === 0 && ch === ":" && question >= 0) {
+      pending -= 1;
+      if (pending === 0) return [expr.slice(question + 1, i), expr.slice(i + 1)];
+    }
+  }
+  return null;
+}
+
 function splitArgs(inner) {
   const args = [];
   let depth = 0;
@@ -106,6 +129,8 @@ function buildEnvironment(source) {
     defs[name] = name in defs ? null : code.slice(start, end); // declared twice: unknown
   }
   const counters = new Set([...code.matchAll(/\bfor\s*\(\s*var\s+(\w+)\s*=/g)].map(m => m[1]));
+  // for (var sx in [-1, 1]): a loop over plain numbers.
+  for (const m of code.matchAll(/\bfor\s*\(\s*var\s+(\w+)\s+in\s+\[\s*-?[\d.]+(?:\s*,\s*-?[\d.]+)*\s*\]\s*\)/g)) counters.add(m[1]);
   for (const name of Object.keys(defs)) {
     if (counters.has(name)) continue;
     const assignments = code.match(new RegExp(`\\b${name}\\s*[-+*/]?=(?!=)`, "g")) || [];
@@ -126,6 +151,12 @@ const DIRECTION_CONSTANTS = new Set(["X_DIRECTION", "Y_DIRECTION", "Z_DIRECTION"
 /** "L" (length), "N" (number), "P" (point), "D" (direction) or null (unknown: angles, strings, anything unclear). */
 function kindOf(expr, env, depth = 0) {
   if (depth > 8) return null;
+  // cond ? a : b has the kind both branches share: var x = (i < 2) ? -w/2 + inset : w/2 - inset;
+  const branches = splitTernary(expr);
+  if (branches) {
+    const kinds = branches.map(branch => kindOf(branch, env, depth + 1));
+    return kinds[0] && kinds[0] === kinds[1] ? kinds[0] : null;
+  }
   const terms = splitTop(expr, "+-");
   if (terms.length > 1) {
     const kinds = terms.map(term => kindOfTerm(term.text, env, depth + 1));
@@ -162,6 +193,8 @@ function kindOfFactor(raw, env, depth) {
   if (factor === "WORLD_ORIGIN") return "P";
   // plane.normal / evPlane(...).normal / line.direction are directions; plane.origin a point.
   if (/^[A-Za-z_][\w.]*(\([^;]*\))?\.(normal|direction)$/.test(factor)) return "D";
+  // skPlane.x (a plane's x axis) is a direction too; only for names that say they are planes.
+  if (/^(?:\w*[Pp]lane\w*|evPlane\([^;]*\))\.x$/.test(factor)) return "D";
   if (/^[A-Za-z_][\w.]*(\([^;]*\))?\.origin$/.test(factor)) return "P";
   const parameter = factor.match(/^definition\.(\w+)$/);
   if (parameter) return env.lengths.has(parameter[1]) ? "L" : env.numbers.has(parameter[1]) ? "N" : null;
@@ -270,7 +303,8 @@ function fixKitCallArguments(code, env, unit, counter) {
     if (close < 0) continue;
     const args = splitArgs(code.slice(open + 1, close));
     if (args.some(arg => /\bis\s+[A-Z]/.test(arg))) { head.lastIndex = close; continue; } // the definition
-    const fixedArgs = args.map((arg, k) => (k < 3 ? arg : fixExpression(arg, env, unit, "L", counter)));
+    // The plane argument (k = 2) can hold a point: plane(vector(0, baseD/2, 0), Z_DIRECTION).
+    const fixedArgs = args.map((arg, k) => (k < 2 ? arg : fixExpression(arg, env, unit, k === 2 ? null : "L", counter)));
     if (fixedArgs.join(",") !== args.join(",")) {
       out += code.slice(last, open + 1) + fixedArgs.join(",");
       last = close;
@@ -295,7 +329,39 @@ export function autoFixMixedUnits(source) {
     let match;
     while ((match = starts.exec(code))) {
       const from = match.index + match[0].length;
-      if ("{[".includes(code[from])) continue; // nested map or array: its own keys are visited
+      // An array of points or sizes, [vector(w/2, 0), ...]: each element on its own. An array
+      // of maps has its keys visited like any other map.
+      if (code[from] === "[") {
+        const close = closingIndex(code, from);
+        const inner = close > 0 ? code.slice(from + 1, close) : "";
+        if (close > 0 && !/[{]/.test(inner) && /[-+]|\bvector\s*\(/.test(inner) && !/\b(function|if|for|while|return)\b/.test(inner)) {
+          let elements = splitArgs(inner).map(element => fixExpression(element, env, unit, null, counter));
+          // Sketch points are lengths: "points" : [vector(0, 0), vector(gusSize / mm, 0)] (made
+          // unitless on purpose) fails "skPolyline point must be a 2D length vector". Each one gets
+          // the unit it was divided by, or the file's unit.
+          if (/"points"\s*:\s*$/.test(match[0])) {
+            const divisorOf = element => {
+              const name = element.match(/\/\s*([A-Za-z_]\w*)/)?.[1];
+              return name && (UNIT_NAMES.has(name) || kindOf(name, env) === "L") ? name : null;
+            };
+            const divisors = elements.map(divisorOf).filter(Boolean);
+            const shared = divisors.sort((a, b) => divisors.filter(d => d === b).length - divisors.filter(d => d === a).length)[0] || unit;
+            elements = elements.map(element => {
+              if (kindOf(element.trim(), env) !== "D") return element;
+              const by = divisorOf(element) || shared;
+              counter.count += 1;
+              const lead = element.match(/^\s*/)[0];
+              const trail = element.match(/\s*$/)[0];
+              return `${lead}${element.trim()} * ${by}${trail}`;
+            });
+          }
+          out += code.slice(last, from + 1) + elements.join(",");
+          last = close;
+          starts.lastIndex = close;
+        }
+        continue;
+      }
+      if (code[from] === "{") continue; // nested map: its own keys are visited
       let depth = 0;
       let to = from;
       for (; to < code.length; to += 1) {

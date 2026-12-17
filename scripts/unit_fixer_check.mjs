@@ -43,6 +43,17 @@ const cases = [
   ["for (var i = 0; i < definition.count; i += 1)", null],
   ["var q = vector(halfW, -halfW);", null],
   ['"radius" : definition.width / 2 - definition.pinR,', null],
+  // Found in free-model candidates, 2026-12-17: a ternary length, a kit plane's point, a
+  // plane's x axis, arrays of points, sketch points made unitless, a loop over numbers.
+  ["var tx = (n < 2) ? -halfW : halfW; var hb = vector(tx, 0, 0);", "var tx = (n < 2) ? -halfW : halfW; var hb = vector(tx, 0 * inch, 0 * inch);"],
+  ['kitBox(context, id + "up", plane(vector(0, halfW, 0), Z_DIRECTION), 0, 0, 0, 1, 1, 1);', 'kitBox(context, id + "up", plane(vector(0 * inch, halfW, 0 * inch), Z_DIRECTION), 0, 0, 0, 1, 1, 1);'],
+  ["var piv = skPlane.origin + skPlane.x * 0 + skPlane.normal * halfW;", "var piv = skPlane.origin + skPlane.x * 0 * inch + skPlane.normal * halfW;"],
+  ["var holes = [vector(halfW, 0), vector(0, -halfW)];", "var holes = [vector(halfW, 0 * inch), vector(0 * inch, -halfW)];"],
+  ['skPolyline(sk, "t", { "points" : [vector(0, 0), vector(halfW / inch, 0)] });', 'skPolyline(sk, "t", { "points" : [vector(0, 0) * inch, vector(halfW / inch, 0) * inch] });'],
+  ["for (var sx in [-1, 1]) { var cx = sx * halfW; var hc = vector(cx, 0, 0); }", "for (var sx in [-1, 1]) { var cx = sx * halfW; var hc = vector(cx, 0 * inch, 0 * inch); }"],
+  ["var dirs = [vector(1, 0, 0), vector(0, 1, 0)];", null],
+  ["var t3 = (n > 1) ? 2 : 3;", null],
+  ['skPolyline(sk, "u", { "points" : [vector(0, 0) * inch, vector(halfW, 0 * inch)] });', null],
 ];
 let failures = 0;
 for (const [input, expected] of cases) {

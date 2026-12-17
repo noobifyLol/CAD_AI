@@ -641,6 +641,17 @@ export function autoFixRuntimeTypes(code) {
   }
   if (bareComponents) changes.push(`${bareComponents} vector(s) with bare numbers next to lengths given units`);
 
+  // 1b8) plane(vector(0, 0, 0), Z_DIRECTION): a plane's origin is a point and needs a unit
+  //      ("plane origin must be a 3D length vector"). All zeros is WORLD_ORIGIN; other plain
+  //      numbers get the unit the file uses most.
+  let planeOrigins = 0;
+  const fileUnit = (text.match(/\bmillimeter\b/g) || []).length > (text.match(/\binch\b/g) || []).length ? "millimeter" : "inch";
+  text = text.replace(/\bplane\s*\(\s*vector\s*\(\s*(-?\d*\.?\d+)\s*,\s*(-?\d*\.?\d+)\s*,\s*(-?\d*\.?\d+)\s*\)(?!\s*[*/])/g, (whole, x, y, z) => {
+    planeOrigins += 1;
+    return [x, y, z].every(value => Number(value) === 0) ? "plane(WORLD_ORIGIN" : `plane(vector(${x}, ${y}, ${z}) * ${fileUnit}`;
+  });
+  if (planeOrigins) changes.push(`${planeOrigins} plane origin(s) written as plain numbers given units`);
+
   // 1c) id + "rib" ~ i is (id + "rib") ~ i, an Id joined to a number ("cannot concatenate
   //     Id with '~'"): the name has to be built first, id + ("rib" ~ i).
   let idJoins = 0;
@@ -648,6 +659,16 @@ export function autoFixRuntimeTypes(code) {
     idJoins += 1;
     return `id + (${joined})`;
   });
+  // id + ("hole" ~ sx) + sy: an Id plus a number ("cannot apply '+' to Id and number"); the
+  // number joins the name instead: id + ("hole" ~ sx ~ sy).
+  for (let guard = 0; guard < 8; guard += 1) {
+    const next = text.replace(/(\bid\s*\+\s*\()("(?:[^"\\\n]|\\.)*"[^()"]*)\)\s*\+\s*([A-Za-z_]\w*|\d+)\b(?!\s*[(.\[])/g, (whole, head, joined, extra) => {
+      idJoins += 1;
+      return `${head}${joined} ~ ${extra})`;
+    });
+    if (next === text) break;
+    text = next;
+  }
   if (idJoins) changes.push(`${idJoins} id + "name" ~ n rewritten to id + ("name" ~ n)`);
 
   // 2) Unitless angles. Find each variable's defining expression to judge its units.

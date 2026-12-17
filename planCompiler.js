@@ -115,6 +115,7 @@ Unused fields in a step must be null. All coordinates/sizes are in INCHES: a num
 
 OPERATIONS:
 - {"op":"sketch","id":"torsoSk","plane":"base","entities":[...]} — plane is "base", "offset:<expr>" (parallel plane raised by expr inches), "side:<expr>" (upright plane expr inches out to the +x side, facing +x: sketch x = base y, sketch y = height above the base; extrudes/lofts go further out along +x), "front:<expr>" (upright plane expr inches out to the front, facing -y: sketch x = base x, sketch y = height; extrudes go further out the front), or "vertical:<expr>" (perpendicular plane for handles).
+  An upright, vertical or back plate, wall or rib (the standing leg of an L bracket, a back rest, a mounting wall) is sketched on a "side:" or "front:" plane as its outline (width x height) and extruded by its thickness: "offset:" only stacks a flat layer on top, so a 55 mm tall upright drawn there comes out 4 mm tall. Holes in that plate are circles in a sketch on the same plane.
   Anything that sticks out sideways (spouts, ducts, nozzles, outlets, arms, bosses on a wall) is sketched on a "side:" or "front:" plane and extruded/lofted outward; start it slightly inside the body it grows from (e.g. "side:outerRadius - wallThickness") so the pieces overlap and join. A loft sideways uses two "side:" sketches at different distances.
   Entities: {"type":"circle","id":"c1","center":[x,y],"radius":r} | {"type":"rectangle","id":"r1","corner1":[x1,y1],"corner2":[x2,y2]} | {"type":"polygon","id":"p1","center":[x,y],"firstVertex":[x,y],"sides":6} | {"type":"line","id":"l1","start":[x,y],"end":[x,y]} | {"type":"arc","id":"a1","start":..,"mid":..,"end":..} | {"type":"spline","id":"s1","points":[[x,y],...]}
 - {"op":"extrude","id":"torsoBody","sketch":"torsoSk","value":"torsoHeight","filterInnerLoops":true|null} — value is the depth. Inner circles in the same sketch become holes when filterInnerLoops is true.
@@ -137,7 +138,8 @@ DESIGN RULES:
 6. A cutter (hole, opening, slot, bore) must pass right through the material it removes: start its sketch inside or below the solid and make its depth longer than the wall. A hole through the top of a body of height h with wall w: sketch on "offset:h - w - 0.05", depth "w + 0.1". A cutter that only touches the surface removes nothing.
 7. Every piece of one part must overlap the piece it attaches to (sink it 0.02 in or more), and all pieces are joined with boolean_union so the result is a single solid.
 8. Expressions use only parameter names, numbers and + - * / ( ): there are no loop variables (no "i") and no sin/cos of a counter. For N equally spaced holes or spokes on a circle around the base plane's origin, sketch and extrude ONE at its position, circular_pattern it, then subtract (or union) the pattern, which stands for every copy including the first: "tools":["boltRing"]. Holes anywhere else (the corners of a plate, a square around an off-center hole, holes in a side or front plane) are NOT a circular pattern: draw every circle in ONE sketch, extrude it once and subtract it.
-9. A JSON number is a plain number (3.15), never arithmetic like 80 / 25.4: convert mm to inches yourself, or write the arithmetic as a string expression.`;
+9. A JSON number is a plain number (3.15), never arithmetic like 80 / 25.4: convert mm to inches yourself, or write the arithmetic as a string expression.
+10. Build every part the request names, with the word in its step id: gussets/ribs are thin triangles or plates (a polygon of lines on a "side:" or "front:" plane, extruded by the thickness) joined into the corner they brace; a counterbored hole is two cutters subtracted together, the through hole and a wider shallow one ("cboreCut", sketched on the face the screw head sits on, depth = counterbore depth + 0.05); a countersink is a chamfer or a cone-shaped cutter; fillets and chamfers are a "fillet"/"chamfer" step on the finished body, last.`;
 }
 
 // ─── Expression handling ─────────────────────────────────────────────────────
@@ -200,6 +202,8 @@ function splitCoordText(text) {
 function normalizeCoord(value) {
   if (Array.isArray(value)) {
     if (value.length === 1 && typeof value[0] === "string") return splitCoordText(value[0]) || value;
+    if (value.length === 1 && Array.isArray(value[0])) return normalizeCoord(value[0]); // [[x, y]]
+    if (value.length === 3 && (value[2] === 0 || value[2] === "0")) return value.slice(0, 2); // [x, y, 0]
     return value;
   }
   if (typeof value === "string") return splitCoordText(value) || value;
@@ -207,19 +211,69 @@ function normalizeCoord(value) {
   return value;
 }
 
+/** "30 / 25.4" -> 1.181...: plain arithmetic written as a string where a number belongs. */
+function arithmeticValue(value) {
+  if (typeof value !== "string" || !/^[\d.\s+\-*/()eE]+$/.test(value) || !/\d/.test(value)) return value;
+  try {
+    const result = Function(`"use strict"; return (${value});`)();
+    return Number.isFinite(result) ? Number(result.toFixed(6)) : value;
+  } catch {
+    return value;
+  }
+}
+
+// Keys whose strings name steps or sketches, never parameters.
+const REFERENCE_KEYS = new Set(["id", "op", "type", "target", "tools", "sketch", "profileSketch", "pathSketch", "sketches", "direction"]);
+
+/** Every expression string in `value` with the given parameter names replaced by their numbers. */
+function inlineParameters(value, numbers, key = "") {
+  if (REFERENCE_KEYS.has(key)) return value;
+  if (typeof value === "string") {
+    return value.replace(/[A-Za-z_][A-Za-z0-9_]*/g, word => (numbers.has(word) ? `(${numbers.get(word)})` : word));
+  }
+  if (Array.isArray(value)) return value.map(item => inlineParameters(item, numbers, key));
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, inlineParameters(v, numbers, k)]));
+  }
+  return value;
+}
+
+export const MAX_PLAN_PARAMETERS = 14;
+
 export function normalizePlan(plan) {
   if (!plan || typeof plan !== "object" || !Array.isArray(plan.steps)) return plan;
-  const parameters = (Array.isArray(plan.parameters) ? plan.parameters : []).map(parameter => {
+  let parameters = (Array.isArray(plan.parameters) ? plan.parameters : []).map(parameter => {
     if (!parameter || typeof parameter !== "object") return parameter;
     const fixed = { ...parameter };
+    for (const key of ["min", "default", "max"]) fixed[key] = arithmeticValue(fixed[key]);
     const [min, def, max] = [Number(fixed.min), Number(fixed.default), Number(fixed.max)];
     if ([min, def, max].every(Number.isFinite)) {
+      // A length's lower bound of 0 (an offset or a fillet that may be "none") is not allowed
+      // by Onshape; a small positive bound keeps the same default.
+      if (fixed.kind === "length" && min <= 0 && def > 0) fixed.min = Math.min(0.001, def);
       if (def < min && (fixed.kind !== "length" || def > 0)) fixed.min = fixed.kind === "integer" ? Math.floor(def) : def;
       if (def > max) fixed.max = fixed.kind === "integer" ? Math.ceil(def) : def;
     }
     return fixed;
   });
-  const steps = plan.steps.map(step => {
+  let planSteps = plan.steps;
+  // A detailed spec names more sizes than the dialog takes: the least used ones become fixed
+  // numbers in the steps instead of failing the plan (each failed round costs a model call).
+  if (parameters.length > MAX_PLAN_PARAMETERS) {
+    const text = JSON.stringify(planSteps);
+    const uses = parameter => (text.match(new RegExp(`\\b${String(parameter?.name || "").replace(/[^A-Za-z0-9_]/g, "")}\\b`, "g")) || []).length;
+    const ranked = parameters.map((parameter, index) => ({ parameter, index, uses: uses(parameter) }))
+      .sort((a, b) => b.uses - a.uses || a.index - b.index);
+    const keep = new Set(ranked.slice(0, MAX_PLAN_PARAMETERS).map(entry => entry.index));
+    const numbers = new Map(parameters.filter((_, index) => !keep.has(index))
+      .filter(parameter => Number.isFinite(Number(parameter?.default)))
+      .map(parameter => [String(parameter.name), Number(parameter.default)]));
+    if (numbers.size === parameters.length - keep.size) {
+      planSteps = inlineParameters(planSteps, numbers);
+      parameters = parameters.filter((_, index) => keep.has(index));
+    }
+  }
+  const steps = planSteps.map(step => {
     if (!step || typeof step !== "object" || !Array.isArray(step.entities)) return step;
     return {
       ...step,
@@ -657,4 +711,38 @@ ${body.join("\n").replace(/\n{3,}/g, "\n\n").trimEnd()}
 `;
 
   return { ok: true, code, featureName, featureLabel, reasoning: String(plan.reasoning || "") };
+}
+
+// ─── Parts the request names that the plan leaves out ────────────────────────
+// [word in the request, what to call it, does a step build it?]. Checked by step id and op, so
+// "gussetL" or a fillet step count; "no fillets" / "without a handle" in the request do not.
+const NAMED_PARTS = [
+  [/\bgussets?\b/i, "gussets", step => /gusset|rib|brace|web|strut|support|triang/i.test(step.id)],
+  [/\bribs?\b/i, "ribs", step => /rib|web|gusset|fin|brace|strut/i.test(step.id)],
+  [/\bfillet(?:s|ed)?\b|\brounded edges?\b/i, "fillets", step => step.op === "fillet"],
+  [/\bchamfer(?:s|ed)?\b/i, "chamfers", step => step.op === "chamfer"],
+  [/\bcounter-?bor(?:e|es|ed)\b/i, "counterbores", step => /c(?:ounter)?_?bore|cbore|\bcb|spotface|recess|seat/i.test(step.id)],
+  [/\bcounter-?sunk\b|\bcounter-?sinks?\b/i, "countersinks", step => /c(?:ounter)?_?sink|csk|countersunk/i.test(step.id) || step.op === "chamfer"],
+  [/\bbosse?s?\b/i, "bosses", step => /boss/i.test(step.id)],
+  [/\bhandles?\b/i, "handle", step => /handle|grip/i.test(step.id)],
+  [/\bspouts?\b/i, "spout", step => /spout|nozzle/i.test(step.id)],
+  [/\bkeyways?\b/i, "keyway", step => /key/i.test(step.id)],
+  [/\bgrooves?\b/i, "grooves", step => /groove|channel|slot/i.test(step.id)],
+  [/\bfeet\b|\bfoot\b/i, "feet", step => /feet|foot|leg|pad/i.test(step.id)],
+];
+
+/** The named parts ("gussets", "fillets", ...) a plan has no step for. */
+export function missingNamedParts(prompt, plan) {
+  const text = String(prompt || "");
+  const steps = Array.isArray(plan?.steps) ? plan.steps.filter(step => step && typeof step === "object") : [];
+  if (!steps.length) return [];
+  const missing = [];
+  for (const [word, name, builds] of NAMED_PARTS) {
+    const match = text.match(word);
+    if (!match) continue;
+    const before = text.slice(Math.max(0, match.index - 24), match.index);
+    if (/\b(?:no|without|not|zero|skip|omit)\b[^.,;]*$/i.test(before)) continue;
+    if (!steps.some(step => builds({ ...step, id: String(step.id || "") }))) missing.push(name);
+  }
+  return missing;
 }
