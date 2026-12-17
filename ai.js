@@ -8337,11 +8337,11 @@ export async function generateFeatureScript(prompt, options = {}) {
       code: standardPart.code,
       featureName,
       featureLabel: standardPart.label,
-      thinking: `"${prompt}" names a standard ${standardPart.label.toLowerCase()}, so the verified ${standardPart.label} from the BenchCAD part set was returned: converted from its CadQuery program and checked against the original's volume and size. Describe sizes or features (for example "with 6 bolt holes" or "80 mm wide") to have the AI build a custom one instead.`,
+      thinking: `"${prompt}" names a standard ${standardPart.label.toLowerCase()}, so the verified ${standardPart.label} from the ${standardPart.source === "ai-cad" ? "ai-cad example projects" : "BenchCAD part set"} was returned${standardPart.what ? ` (${standardPart.what})` : ""}: converted from its CadQuery program and checked against the original's volume and size. Describe sizes or features (for example "with 6 bolt holes" or "80 mm wide") to have the AI build a custom one instead.`,
       dims: { shape: "STANDARD_PART", featureName, featureLabel: standardPart.label, confidence: "HIGH" },
       generationMode: "benchcad_part",
       completionLevel: "full",
-      warnings: [`Exact standard part: ${standardPart.label}${standardPart.standard ? ` (${standardPart.standard})` : ""} from the BenchCAD set, checked against its original. Sizes are millimeters; change "Scale (%)" in the feature dialog, or describe the sizes you need and ask again for a custom one.`],
+      warnings: [`Exact standard part: ${standardPart.label}${standardPart.standard ? ` (${standardPart.standard})` : ""} from the ${standardPart.source === "ai-cad" ? "ai-cad example projects (Apache-2.0)" : "BenchCAD set"}, checked against its original. Sizes are millimeters; change "Scale (%)" in the feature dialog, or describe the sizes you need and ask again for a custom one.`],
       omissions: [],
       orchestration: { status: "completed", completionLevel: "full", failedPass: null, passes: { fallback: { used: `benchcad:${standardPart.family}` } }, warnings: [], omissions: [] },
     };

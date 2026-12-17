@@ -1,10 +1,12 @@
 /**
- * benchcadParts.js: standard parts with exact, verified geometry (data/benchcad_fs.json.gz).
+ * benchcadParts.js: standard parts with exact, verified geometry.
  *
- * 256 BenchCAD parts in 86 families (hex nut, washer, pipe flange, pillow block, chair, phone
- * stand, ...) converted from their CadQuery programs to FeatureScript by scripts/benchcad_fs;
- * each one matches CadQuery's volume within 1.5 %. A prompt that simply names one of these
- * parts gets it directly: no AI call, nothing to go wrong.
+ * data/benchcad_fs.json.gz: BenchCAD parts in 92 families (hex nut, washer, pipe flange, pillow
+ * block, chair, phone stand, ...) converted from their CadQuery programs to FeatureScript by
+ * scripts/benchcad_fs. data/aicad_fs.json.gz: mechanical parts from the ai-cad example projects
+ * (crankshaft, connecting rod, piston ring, bearing housing, wheel hub, ...), converted the same
+ * way by scripts/cq_to_fs. Every part matches CadQuery's volume within 1.5 %. A prompt that
+ * simply names one of these parts gets it directly: no AI call, nothing to go wrong.
  *
  * Matching is strict on purpose. Every word of the prompt must be part of the family's name
  * (or a word that does not change the shape, like "small" or "metal"), so "a hex nut" or "a
@@ -19,8 +21,11 @@ let library = null;
 function load() {
   if (library) return library;
   try {
-    const file = fileURLToPath(new URL("./data/benchcad_fs.json.gz", import.meta.url));
-    library = existsSync(file) ? JSON.parse(gunzipSync(readFileSync(file)).toString("utf8")).parts || [] : [];
+    const read = (name, source) => {
+      const path = fileURLToPath(new URL(`./data/${name}`, import.meta.url));
+      return existsSync(path) ? (JSON.parse(gunzipSync(readFileSync(path)).toString("utf8")).parts || []).map(part => ({ ...part, source })) : [];
+    };
+    library = [...read("benchcad_fs.json.gz", "BenchCAD"), ...read("aicad_fs.json.gz", "ai-cad")];
     // In the dataset the ball knob's stem ends exactly at the ball's pole: they touch in one
     // point and come out as two pieces. Let the stem run to the ball's center.
     for (const part of library) {
@@ -52,7 +57,12 @@ function words(text) {
  * The most detailed variant (most operations) of the best family is used.
  */
 export function benchcadPart(prompt) {
-  const text = String(prompt || "").replace(/\b(drawer|cabinet) pulls?\b/gi, "pull handle");
+  const text = String(prompt || "")
+    .replace(/\b(drawer|cabinet) pulls?\b/gi, "pull handle")
+    .replace(/\b(wrist|piston) pins?\b/gi, "gudgeon pin")
+    .replace(/\bcrank shafts?\b/gi, "crankshaft")
+    .replace(/\blampshades?\b/gi, "lamp shade")
+    .replace(/\bcon(necting)?[- ]rods?\b/gi, "connecting rod");
   if (/\d/.test(text)) return null; // sizes or counts asked for: build them exactly instead
   const asked = words(text).filter(w => !FILLER.has(w));
   if (!asked.length || asked.length > 4) return null;
@@ -74,7 +84,7 @@ export function benchcadPart(prompt) {
   const variants = parts.filter(p => p.family === best.family).sort((a, b) => b.ops - a.ops);
   const part = variants[0];
   const label = best.family.split("_").map(w => w.length <= 1 ? w.toUpperCase() : w[0].toUpperCase() + w.slice(1)).join(" ");
-  return { family: best.family, variant: part.variant, standard: part.standard, label, code: part.code };
+  return { family: best.family, variant: part.variant, standard: part.standard, label: part.label || label, code: part.code, source: part.source, what: part.what || "" };
 }
 
 export function benchcadInfo() {

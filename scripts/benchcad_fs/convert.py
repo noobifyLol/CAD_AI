@@ -26,8 +26,6 @@ import cadquery as cq
 from OCP.BRepAdaptor import BRepAdaptor_Surface
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-OUT = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else ROOT / ".benchcad_fs")
-OUT.mkdir(parents=True, exist_ok=True)
 
 
 class Unsupported(Exception):
@@ -81,6 +79,7 @@ class Trace:
         self.events = []      # (chain_root, kind, data)
         self.op = None        # the Workplane method running now: {"kind", ...}
         self.depth = 0
+        self.alive = []       # every chain root seen: keeps id() values from being reused
 
 
 TRACE = Trace()
@@ -89,6 +88,7 @@ TRACE = Trace()
 def chain_root(wp):
     while getattr(wp, "parent", None) is not None:
         wp = wp.parent
+    TRACE.alive.append(wp)
     return id(wp)
 
 
@@ -110,7 +110,7 @@ def traced(name, kind=None):
     setattr(cq.Workplane, name, wrapper)
 
 
-UNSUPPORTED = ["twistExtrude", "placeSketch", "sketch", "intersect", "cskHole", "cboreHole", "text", "split", "interpPlot", "spline", "parametricCurve", "mirror"]
+UNSUPPORTED = ["twistExtrude", "placeSketch", "sketch", "intersect", "text", "split", "interpPlot", "spline", "parametricCurve", "mirror", "rotateAboutCenter"]
 
 
 def refuse(name):
@@ -312,9 +312,12 @@ def _record_simple(kind):
             TRACE.events.append((chain_root(self), kind, {"faces": faces, "args": args, "kwargs": kwargs}))
         elif kind in ("union", "cut"):
             other = args[0] if args else kwargs.get("toUnion", kwargs.get("toCut"))
-            if not isinstance(other, cq.Workplane):
+            if isinstance(other, cq.Workplane):
+                TRACE.events.append((chain_root(self), kind, {"other": chain_root(other)}))
+            elif isinstance(other, cq.Shape) and TRACE.depth == 0:
+                TRACE.events.append((chain_root(self), kind + "_shape", {"shape": other}))
+            else:
                 raise Unsupported(f"{kind} with a shape")
-            TRACE.events.append((chain_root(self), kind, {"other": chain_root(other)}))
         return original(self, *args, **kwargs)
 
     setattr(cq.Workplane, kind, wrapper)
@@ -324,20 +327,106 @@ for _kind in ["fillet", "chamfer", "shell", "union", "cut"]:
     _record_simple(_kind)
 
 
+def _reads_as_primitives(solids):
+    probe = Emitter()
+    probe.current = 0
+    try:
+        for solid in solids:
+            probe.primitive(solid)
+        return True
+    except Unsupported:
+        return False
+
+
+def _record_transform(kind):
+    original = getattr(cq.Workplane, kind)
+
+    def wrapper(self, *args, **kwargs):
+        if TRACE.depth != 0:
+            return original(self, *args, **kwargs)
+        shapes = [o for o in self.objects if isinstance(o, cq.Shape)]
+        if not shapes:
+            return original(self, *args, **kwargs)
+        if not all(isinstance(o, (cq.Solid, cq.Compound)) for o in shapes):
+            raise Unsupported(f"{kind} of a sketch")
+        moved = original(self, *args, **kwargs)
+        solids = [sol for o in moved.objects if isinstance(o, cq.Shape) for sol in o.Solids()]
+        if solids and _reads_as_primitives(solids):
+            # A moved box / cylinder / turned solid starts a chain of its own, seeded with the
+            # moved shape: the same workplane can then be moved twice (two mirrored cutters).
+            moved.parent = None
+            TRACE.events.append((chain_root(moved), "seed", {"shape": cq.Compound.makeCompound(solids)}))
+        else:
+            TRACE.events.append((chain_root(self), kind, {"args": args, "kwargs": kwargs}))
+        return moved
+
+    setattr(cq.Workplane, kind, wrapper)
+
+
+for _kind in ["translate", "rotate"]:
+    _record_transform(_kind)
+
+# A workplane started from a solid (cq.Workplane(cq.Solid.makeCone(...)), .add(solid)) begins
+# with that solid: recorded as a seed and read back as a primitive.
+_orig_init = cq.Workplane.__init__
+
+
+def _init(self, inPlane="XY", origin=(0, 0, 0), obj=None):
+    _orig_init(self, inPlane, origin, obj)
+    seed = obj if obj is not None else inPlane
+    if TRACE.depth == 0 and isinstance(seed, (cq.Solid, cq.Compound)):
+        TRACE.events.append((chain_root(self), "seed", {"shape": seed}))
+
+
+cq.Workplane.__init__ = _init
+
+_orig_add = cq.Workplane.add
+
+
+def _add(self, obj):
+    if TRACE.depth == 0:
+        items = obj if isinstance(obj, (list, tuple)) else [obj]
+        if any(isinstance(o, cq.Workplane) for o in items):
+            raise Unsupported("add of a workplane")
+        for o in items:
+            if isinstance(o, (cq.Solid, cq.Compound)):
+                TRACE.events.append((chain_root(self), "seed", {"shape": o}))
+    return _orig_add(self, obj)
+
+
+cq.Workplane.add = _add
+
+
 # ── FeatureScript emission ─────────────────────────────────────────────────────
 class Emitter:
     def __init__(self):
         self.lines = []
         self.count = 0
-        self.prefix = {}       # chain root -> FS id expression
+        # Flat ids (id + "o<n>"): Onshape wants every use of a parent id to be contiguous, which
+        # nested per-chain ids break as soon as two chains' operations interleave. A chain's
+        # bodies are the ones its own operations made, plus those of chains unioned into it.
+        self.members = {}      # chain root -> ids of the operations that made its bodies
         self.has_solid = {}    # chain root -> bool
 
-    def new_id(self, chain):
+    def new_id(self, chain, member=True):
         self.count += 1
-        return f'{self.prefix[chain]} + "o{self.count}"'
+        op = f'id + "o{self.count}"'
+        if member:
+            self.members.setdefault(chain, []).append(op)
+        return op
 
     def solids(self, chain):
-        return f"qBodyType(qCreatedBy({self.prefix[chain]}, EntityType.BODY), BodyType.SOLID)"
+        ops = self.members.get(chain) or []
+        if len(ops) == 1:
+            return f"qBodyType(qCreatedBy({ops[0]}, EntityType.BODY), BodyType.SOLID)"
+        return "qBodyType(qUnion([" + ", ".join(f"qCreatedBy({o}, EntityType.BODY)" for o in ops) + "]), BodyType.SOLID)"
+
+    def absorb(self, chain, other):
+        """`other`'s bodies were merged into `chain`'s."""
+        if other != chain:
+            for op in self.members.get(other, []):
+                if op not in self.members.setdefault(chain, []):
+                    self.members[chain].append(op)
 
     def emit(self, text):
         self.lines.append(text)
@@ -351,7 +440,7 @@ class Emitter:
         x_dir = norm(x_dir) if dot(x_dir, x_dir) > 1e-9 else perpendicular(normal)
         y_dir = cross(normal, x_dir)
         origin = add(origin, mul(normal, shift))
-        sid = self.new_id(self.current)
+        sid = self.new_id(self.current, member=False)
         name = f"s{self.count}"
         self.emit(f'        var {name} = newSketchOnPlane(context, {sid}, {{ "sketchPlane" : plane({fs_point(origin)}, {fs_dir(normal)}, {fs_dir(x_dir)}) }});')
         local = lambda p: (dot(sub(vec(p), origin), x_dir), dot(sub(vec(p), origin), y_dir))
@@ -405,7 +494,7 @@ class Emitter:
             raise Unsupported("3D sweep path")
         x_dir = perpendicular(normal)
         y_dir = cross(normal, x_dir)
-        sid = self.new_id(self.current)
+        sid = self.new_id(self.current, member=False)
         name = f"s{self.count}"
         self.emit(f'        var {name} = newSketchOnPlane(context, {sid}, {{ "sketchPlane" : plane({fs_point(origin)}, {fs_dir(normal)}, {fs_dir(x_dir)}) }});')
         self.write_edges(name, edges, lambda q: (dot(sub(vec(q), origin), x_dir), dot(sub(vec(q), origin), y_dir)))
@@ -454,7 +543,7 @@ class Emitter:
         extent = lambda a: (min(dot(p, a) for p in pts), max(dot(p, a) for p in pts))
         (x0, x1), (y0, y1), (z0, z1) = extent(ax_x), extent(ax_y), extent(ax_z)
         corner = add(add(mul(ax_x, x0), mul(ax_y, y0)), mul(ax_z, z0))
-        sid = self.new_id(self.current)
+        sid = self.new_id(self.current, member=False)
         name = f"s{self.count}"
         self.emit(f'        var {name} = newSketchOnPlane(context, {sid}, {{ "sketchPlane" : plane({fs_point(corner)}, {fs_dir(ax_z)}, {fs_dir(ax_x)}) }});')
         self.emit(f'        skRectangle({name}, "r", {{ "firstCorner" : vector(0, 0) * u, "secondCorner" : vector({num(x1 - x0)}, {num(y1 - y0)}) * u }});')
@@ -485,7 +574,7 @@ class Emitter:
         s = BRepAdaptor_Surface(faces[0].wrapped).Sphere()
         center, r = vec(s.Location()), s.Radius()
         # fSphere wants a vertex query for its center in Onshape: revolve a half disc instead.
-        sid = self.new_id(self.current)
+        sid = self.new_id(self.current, member=False)
         name = f"s{self.count}"
         self.emit(f'        var {name} = newSketchOnPlane(context, {sid}, {{ "sketchPlane" : plane({fs_point(center)}, vector(0, -1, 0), vector(1, 0, 0)) }});')
         self.emit(f'        skArc({name}, "half", {{ "start" : vector(0, {num(-r)}) * u, "mid" : vector({num(r)}, 0) * u, "end" : vector(0, {num(r)}) * u }});')
@@ -493,6 +582,122 @@ class Emitter:
         self.emit(f"        skSolve({name});")
         rid = self.new_id(self.current)
         self.emit(f'        opRevolve(context, {rid}, {{ "entities" : qSketchRegion({sid}), "axis" : line({fs_point(center)}, vector(0, 0, 1)), "angleForward" : 360 * degree }});')
+        return rid
+
+    def primitive(self, solid):
+        """A solid CadQuery made outside a traced operation (cq.Solid.makeCylinder, a hole tool)."""
+        for reader in (self.box, self.cylinder, self.sphere, self.cone, self.turned, self.torus):
+            mark = len(self.lines), self.count
+            try:
+                return reader(solid)
+            except Unsupported:
+                del self.lines[mark[0]:]
+        raise Unsupported("shape that is not a box, cylinder, cone, sphere, torus or turned solid")
+
+    def turned(self, solid):
+        """A solid of revolution bounded by planes, cylinders and cones on one axis (a counterbore
+        or countersink tool, a stepped pin): its half section, revolved. Checked by volume."""
+        axis = None
+        for face in solid.Faces():
+            kind = face.geomType()
+            if kind in ("CYLINDER", "CONE"):
+                surface = BRepAdaptor_Surface(face.wrapped)
+                ax = surface.Cylinder().Axis() if kind == "CYLINDER" else surface.Cone().Axis()
+                p, d = vec(ax.Location()), norm(vec(ax.Direction()))
+                if axis is None:
+                    axis = (p, d)
+                    continue
+                off = sub(p, axis[0])
+                off = sub(off, mul(axis[1], dot(off, axis[1])))
+                if abs(abs(dot(d, axis[1])) - 1) > 1e-6 or dot(off, off) > 1e-8:
+                    raise Unsupported("not a turned solid")
+            elif kind != "PLANE":
+                raise Unsupported("not a turned solid")
+        if axis is None:
+            raise Unsupported("not a turned solid")
+        origin, d = axis
+
+        def tr(q):
+            rel = sub(vec(q), origin)
+            t = dot(rel, d)
+            return (t, math.sqrt(max(0.0, dot(rel, rel) - t * t)))
+
+        segments = []
+        for face in solid.Faces():
+            kind = face.geomType()
+            circles = []
+            for edge in face.Edges():
+                if edge.geomType() == "CIRCLE":
+                    if not edge.IsClosed():
+                        raise Unsupported("not a turned solid")
+                    t, off_axis = tr(edge.arcCenter())
+                    if off_axis > 1e-5:
+                        raise Unsupported("not a turned solid")
+                    circles.append((t, edge.radius()))
+                elif kind == "PLANE" or edge.geomType() != "LINE":
+                    raise Unsupported("not a turned solid")  # only seam lines on cylinders and cones
+            circles = sorted(set((round(t, 7), round(r, 7)) for t, r in circles))
+            if kind == "PLANE":
+                if abs(abs(dot(norm(vec(face.normalAt())), d)) - 1) > 1e-6 or not 1 <= len(circles) <= 2:
+                    raise Unsupported("not a turned solid")
+                t = circles[0][0]
+                radii = [r for _, r in circles]
+                segments.append(((t, 0.0 if len(radii) == 1 else min(radii)), (t, max(radii))))
+            elif len(circles) == 2:
+                segments.append((circles[0], circles[1]))
+            elif len(circles) == 1 and kind == "CONE":
+                apex = BRepAdaptor_Surface(face.wrapped).Cone().Apex()
+                segments.append((circles[0], (tr(vec(apex))[0], 0.0)))
+            else:
+                raise Unsupported("not a turned solid")
+        on_axis = sorted({p[0] for seg in segments for p in seg if p[1] < 1e-7})
+        if len(on_axis) == 2:
+            segments.append(((on_axis[0], 0.0), (on_axis[1], 0.0)))
+        elif on_axis:
+            raise Unsupported("not a turned solid")
+        segments = [seg for seg in segments if math.dist(seg[0], seg[1]) > 1e-7]
+        # Chain the segments into one closed loop and check its volume (Pappus) against the solid.
+        loop, rest = [segments[0][0], segments[0][1]], segments[1:]
+        while rest:
+            nxt = next((k for k, seg in enumerate(rest) if math.dist(seg[0], loop[-1]) < 1e-5 or math.dist(seg[1], loop[-1]) < 1e-5), None)
+            if nxt is None:
+                raise Unsupported("not a turned solid")
+            a, b = rest.pop(nxt)
+            loop.append(b if math.dist(a, loop[-1]) < 1e-5 else a)
+        if math.dist(loop[0], loop[-1]) > 1e-5:
+            raise Unsupported("not a turned solid")
+        area = moment = 0.0
+        for (t0, r0), (t1, r1) in zip(loop, loop[1:]):
+            cross_z = t0 * r1 - t1 * r0
+            area += cross_z / 2
+            moment += (r0 + r1) * cross_z / 6
+        if abs(abs(2 * math.pi * moment) - solid.Volume()) > 0.005 * solid.Volume() + 1e-6:
+            raise Unsupported("not a turned solid")
+        normal = perpendicular(d)
+        sid = self.new_id(self.current, member=False)
+        name = f"s{self.count}"
+        self.emit(f'        var {name} = newSketchOnPlane(context, {sid}, {{ "sketchPlane" : plane({fs_point(origin)}, {fs_dir(normal)}, {fs_dir(d)}) }});')
+        for k, ((t0, r0), (t1, r1)) in enumerate(segments, start=1):
+            self.emit(f'        skLineSegment({name}, "e{k}", {{ "start" : vector({num(t0)}, {num(r0)}) * u, "end" : vector({num(t1)}, {num(r1)}) * u }});')
+        self.emit(f"        skSolve({name});")
+        rid = self.new_id(self.current)
+        self.emit(f'        opRevolve(context, {rid}, {{ "entities" : qSketchRegion({sid}), "axis" : line({fs_point(origin)}, {fs_dir(d)}), "angleForward" : 360 * degree }});')
+        return rid
+
+    def torus(self, solid):
+        faces = solid.Faces()
+        if len(faces) != 1 or faces[0].geomType() != "TORUS":
+            raise Unsupported("not a torus")
+        t = BRepAdaptor_Surface(faces[0].wrapped).Torus()
+        center, d = vec(t.Location()), norm(vec(t.Axis().Direction()))
+        normal = perpendicular(d)
+        sid = self.new_id(self.current, member=False)
+        name = f"s{self.count}"
+        self.emit(f'        var {name} = newSketchOnPlane(context, {sid}, {{ "sketchPlane" : plane({fs_point(center)}, {fs_dir(normal)}, {fs_dir(d)}) }});')
+        self.emit(f'        skCircle({name}, "c", {{ "center" : vector(0, {num(t.MajorRadius())}) * u, "radius" : {num(t.MinorRadius())} * u }});')
+        self.emit(f"        skSolve({name});")
+        rid = self.new_id(self.current)
+        self.emit(f'        opRevolve(context, {rid}, {{ "entities" : qSketchRegion({sid}), "axis" : line({fs_point(center)}, {fs_dir(d)}), "angleForward" : 360 * degree }});')
         return rid
 
     def prism(self, faces, solids, plane):
@@ -509,39 +714,36 @@ class Emitter:
         return eid
 
 
-def convert(code):
+def convert(code, run=None):
+    """FeatureScript body lines for a CadQuery program. `run(code)` executes it and returns its
+    namespace (scripts/cq_to_fs/guard.run for model-written code); by default plain exec, for the
+    BenchCAD programs bundled in this repo."""
     TRACE.events.clear()
-    scope = {}
-    exec(code, scope)  # trusted: BenchCAD programs bundled in this repo
-    result = scope["result"]
+    TRACE.alive.clear()
+    if run is None:
+        scope = {}
+        exec(code, scope)
+    else:
+        scope = run(code)
+    result = scope.get("result")
+    if not isinstance(result, cq.Workplane):
+        raise Unsupported("the program sets no result workplane")
     final_chain = chain_root(result)
     events = list(TRACE.events)
 
-    # Chain tree: a chain handed to union/cut belongs under the chain that consumed it.
-    parent = {}
-    for chain, kind, data in events:
-        if kind in ("union", "cut"):
-            parent[data["other"]] = chain
-    em = Emitter()
-    order = []
-    for chain, _, data in events:
-        for c in [chain, data.get("other")]:
-            if c is not None and c not in order:
-                order.append(c)
-
-    def prefix_of(c, seen=()):
-        if c in em.prefix:
-            return em.prefix[c]
-        if c in parent and parent[c] not in seen:
-            em.prefix[c] = f'{prefix_of(parent[c], seen + (c,))} + "c{order.index(c)}"'
-        else:
-            em.prefix[c] = f'id + "c{order.index(c)}"'
-        return em.prefix[c]
-
-    for c in order:
-        prefix_of(c)
-    if final_chain not in em.prefix:
+    # Only chains that end up in the result: helper workplanes the program builds and never
+    # joins to it (a measuring disc, a spare cutter) would be extra bodies.
+    keep, grew = {final_chain}, True
+    while grew:
+        grew = False
+        for chain, kind, data in events:
+            if kind in ("union", "cut") and chain in keep and data["other"] not in keep:
+                keep.add(data["other"])
+                grew = True
+    events = [e for e in events if e[0] in keep]
+    if not any(chain == final_chain for chain, _, _ in events):
         raise Unsupported("result has no traced geometry")
+    em = Emitter()
 
     for chain, kind, data in events:
         em.current = chain
@@ -583,8 +785,31 @@ def convert(code):
             else:
                 em.has_solid[chain] = True
         elif kind == "cutEach":
-            made = [em.cylinder(s) for s in data["solids"]]
+            made = [em.primitive(s) for s in data["solids"]]
             em.cut_from(chain, made)
+        elif kind == "seed":
+            made = [em.primitive(sol) for sol in data["shape"].Solids()]
+            em.union_into(chain, made)
+        elif kind in ("union_shape", "cut_shape"):
+            made = [em.primitive(s) for s in data["shape"].Solids()]
+            if not made:
+                raise Unsupported("empty shape")
+            if kind == "union_shape":
+                em.union_into(chain, made)
+            else:
+                em.cut_from(chain, made)
+        elif kind in ("translate", "rotate"):
+            args, kwargs = data["args"], data["kwargs"]
+            if not em.has_solid.get(chain):
+                raise Unsupported(f"{kind} before a solid")
+            if kind == "translate":
+                transform = f"transform({fs_point(vec(args[0] if args else kwargs['vec']))})"
+            else:
+                names = ["axisStartPoint", "axisEndPoint", "angleDegrees"]
+                a, b, angle = [args[k] if k < len(args) else kwargs[n] for k, n in enumerate(names)]
+                a, b = vec(a), vec(b)
+                transform = f"rotationAround(line({fs_point(a)}, {fs_dir(sub(b, a))}), {num(angle)} * degree)"
+            em.emit(f'        opTransform(context, {em.new_id(chain, member=False)}, {{ "bodies" : {em.solids(chain)}, "transform" : {transform} }});')
         elif kind == "cutThruAll":
             reach = data["reach"]
             sid, origin, n, _ = em.sketch_faces(data["faces"], data["plane"], shift=-reach)
@@ -594,6 +819,7 @@ def convert(code):
         elif kind in ("union", "cut"):
             other = data["other"]
             if kind == "union":
+                em.absorb(chain, other)
                 em.emit(f'        opBoolean(context, {em.new_id(chain)}, {{ "tools" : {em.solids(chain)}, "operationType" : BooleanOperationType.UNION }});')
                 em.has_solid[chain] = True
             else:
@@ -607,7 +833,7 @@ def convert(code):
             picks = ", ".join(f"qClosestTo(qOwnedByBody({em.solids(chain)}, EntityType.EDGE), {fs_point(vec(e.positionAt(0.5)))})" for e in data["edges"])
             if not picks:
                 raise Unsupported(f"{kind} with no edges")
-            fid = em.new_id(chain)
+            fid = em.new_id(chain, member=False)
             if kind == "fillet":
                 em.emit(f'        opFillet(context, {fid}, {{ "entities" : qUnion([{picks}]), "radius" : {num(size)} * u }});')
             else:
@@ -618,7 +844,7 @@ def convert(code):
             picks = ", ".join(f"qClosestTo(qOwnedByBody({em.solids(chain)}, EntityType.FACE), {fs_point(vec(f.Center()))})" for f in data["faces"])
             if not picks:
                 raise Unsupported("closed shell")
-            em.emit(f'        opShell(context, {em.new_id(chain)}, {{ "entities" : qUnion([{picks}]), "thickness" : {num(thickness)} * u }});')
+            em.emit(f'        opShell(context, {em.new_id(chain, member=False)}, {{ "entities" : qUnion([{picks}]), "thickness" : {num(thickness)} * u }});')
     return em.lines
 
 
@@ -645,19 +871,26 @@ def feature(family, variant, lines):
     return HEADER.format(title=label, label=label, name=name) + "\n".join(lines) + "\n    });\n"
 
 
-refs = json.loads(gzip.decompress((ROOT / "data" / "benchcad_refs.json.gz").read_bytes()))["refs"]
-index = {}
-for i, ref in enumerate(refs):
-    key = f"{ref['family']}#{i}"
-    try:
-        lines = convert(ref["code"])
-        (OUT / f"{key.replace('#', '_')}.fs").write_text(feature(ref["family"], ref["variant"], lines), encoding="utf-8")
-        index[key] = {"family": ref["family"], "variant": ref["variant"], "file": f"{key.replace('#', '_')}.fs", "ops": len(lines)}
-    except Unsupported as err:
-        index[key] = {"family": ref["family"], "skipped": str(err)}
-    except Exception as err:  # noqa: BLE001
-        index[key] = {"family": ref["family"], "error": f"{type(err).__name__}: {err}"[:200]}
-(OUT / "index.json").write_text(json.dumps(index, indent=1))
-done = sum(1 for v in index.values() if "file" in v)
-skipped = sum(1 for v in index.values() if "skipped" in v)
-print(f"{done} converted, {skipped} skipped (unsupported operations), {len(index) - done - skipped} errors")
+def main():
+    out = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else ROOT / ".benchcad_fs")
+    out.mkdir(parents=True, exist_ok=True)
+    refs = json.loads(gzip.decompress((ROOT / "data" / "benchcad_refs.json.gz").read_bytes()))["refs"]
+    index = {}
+    for i, ref in enumerate(refs):
+        key = f"{ref['family']}#{i}"
+        try:
+            lines = convert(ref["code"])
+            (out / f"{key.replace('#', '_')}.fs").write_text(feature(ref["family"], ref["variant"], lines), encoding="utf-8")
+            index[key] = {"family": ref["family"], "variant": ref["variant"], "file": f"{key.replace('#', '_')}.fs", "ops": len(lines)}
+        except Unsupported as err:
+            index[key] = {"family": ref["family"], "skipped": str(err)}
+        except Exception as err:  # noqa: BLE001
+            index[key] = {"family": ref["family"], "error": f"{type(err).__name__}: {err}"[:200]}
+    (out / "index.json").write_text(json.dumps(index, indent=1))
+    done = sum(1 for v in index.values() if "file" in v)
+    skipped = sum(1 for v in index.values() if "skipped" in v)
+    print(f"{done} converted, {skipped} skipped (unsupported operations), {len(index) - done - skipped} errors")
+
+
+if __name__ == "__main__":
+    main()

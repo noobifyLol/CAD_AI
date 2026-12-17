@@ -125,7 +125,7 @@ OPERATIONS:
 - {"op":"fillet","id":"round1","target":"bracketBody","value":"filletRadius"} | {"op":"chamfer",...} — value is radius/width.
 - {"op":"boolean_union","id":"join1","target":"torsoBody","tools":["armBody","headBody"]} — merge tools into target.
 - {"op":"boolean_subtract","id":"cut1","target":"plateBody","tools":["holeBody"]} — holes/pockets: extrude the cutting solid, then subtract it.
-- {"op":"circular_pattern","id":"spokes","target":"spokeBody","count":"spokeCount"} — rotates copies of target around the base-plane center axis. count may be an integer parameter name.
+- {"op":"circular_pattern","id":"spokes","target":"spokeBody","count":"spokeCount"} — rotates copies of target around the base plane's origin (0, 0) about its normal. count may be an integer parameter name. Only for features on a circle centered on that origin.
 - {"op":"linear_pattern","id":"fins","target":"finBody","count":"finCount","value":"finSpacing","direction":"x"|"y"} — value is the spacing.
 
 DESIGN RULES:
@@ -136,7 +136,7 @@ DESIGN RULES:
 5. Prefer few sketches with multiple entities over many single-entity sketches when parts share a plane.
 6. A cutter (hole, opening, slot, bore) must pass right through the material it removes: start its sketch inside or below the solid and make its depth longer than the wall. A hole through the top of a body of height h with wall w: sketch on "offset:h - w - 0.05", depth "w + 0.1". A cutter that only touches the surface removes nothing.
 7. Every piece of one part must overlap the piece it attaches to (sink it 0.02 in or more), and all pieces are joined with boolean_union so the result is a single solid.
-8. Expressions use only parameter names, numbers and + - * / ( ): there are no loop variables (no "i") and no sin/cos of a counter. For N equally spaced holes or spokes, sketch and extrude ONE at its position, circular_pattern it, then subtract (or union) the pattern, which stands for every copy including the first: "tools":["boltRing"].
+8. Expressions use only parameter names, numbers and + - * / ( ): there are no loop variables (no "i") and no sin/cos of a counter. For N equally spaced holes or spokes on a circle around the base plane's origin, sketch and extrude ONE at its position, circular_pattern it, then subtract (or union) the pattern, which stands for every copy including the first: "tools":["boltRing"]. Holes anywhere else (the corners of a plate, a square around an off-center hole, holes in a side or front plane) are NOT a circular pattern: draw every circle in ONE sketch, extrude it once and subtract it.
 9. A JSON number is a plain number (3.15), never arithmetic like 80 / 25.4: convert mm to inches yourself, or write the arithmetic as a string expression.`;
 }
 

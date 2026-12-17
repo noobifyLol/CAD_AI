@@ -78,6 +78,7 @@ from OCP.BRepOffset import BRepOffset_Skin  # noqa: E402
 from OCP.GeomAbs import GeomAbs_Intersection  # noqa: E402
 
 DIAGNOSTICS = []  # design notes from the current build (see op_boolean below)
+FEATURE_MESSAGES = []  # reportFeatureWarning / reportFeatureInfo texts from the current build
 
 
 def _label(oid, fallback):
@@ -151,6 +152,29 @@ def _floating_pieces(tools):
         found.append((_piece_name(piece), move))
     return found[:3]
 
+
+
+def _missing_cutters(tools, targets):
+    """Names of subtraction tools that overlap no target at all (a patterned hole that landed off
+    the plate). Only for a handful of tools, where checking each one is cheap."""
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Common
+
+    boxes = [_G.bbox([t.shape]) for t in targets]
+    missing = []
+    for tool in tools:
+        lo, hi = _G.bbox([tool.shape])
+        hit = False
+        for target, (tlo, thi) in zip(targets, boxes):
+            if (hi < tlo).any() or (lo > thi).any():
+                continue
+            common = BRepAlgoAPI_Common(tool.shape, target.shape)
+            common.Build()
+            if common.IsDone() and _G.props(common.Shape(), "volume").Mass() > 1e-6 * max(_G.props(tool.shape, "volume").Mass(), 1e-15):
+                hit = True
+                break
+        if not hit:
+            missing.append(_piece_name(tool))
+    return missing
 
 
 # qEdgeTopologyFilter (the usual way to pick a solid's edges for opFillet/opChamfer). Onshape's
@@ -242,6 +266,14 @@ def _register_with_extras(self):
         except Exception:
             tools = []
         before_count, before_volume, tools_volume = len(solids()), volume(solids()), volume(tools)
+        missing = []
+        if kind == "SUBTRACTION" and 2 <= len(tools) <= 24:
+            try:
+                targets = [e.body for e in _std.need_query(m.get("targets"), "opBoolean", "targets").eval(c)
+                           if e.kind == "BODY" and e.body is not None and e.body.kind == "solid" and e.body not in tools]
+                missing = _missing_cutters(tools, targets) if targets else []
+            except Exception:
+                missing = []
         buried = []
         floating = []
         if kind == "UNION" and 2 <= len(tools) <= 12:
@@ -267,6 +299,12 @@ def _register_with_extras(self):
                 DIAGNOSTICS.append(f'opBoolean "{label}" (SUBTRACTION) removed no material: its tool bodies do not overlap '
                                    "the target, so the requested hole/cut is missing. Position the tool inside the target and "
                                    "extrude it through the full thickness.")
+            elif missing:
+                names = ", ".join(dict.fromkeys(missing))
+                DIAGNOSTICS.append(f'opBoolean "{label}" (SUBTRACTION): {len(missing)} of its {len(tools)} cutter pieces ({names}) miss '
+                                   "the part, so those holes/cuts are missing. Every cutter must sit inside the part. A circular "
+                                   "pattern turns copies around the sketch origin, which only suits holes on a circle around the "
+                                   "origin; holes near the corners of a plate are a 2 x 2 linear pattern (or four separate circles).")
         elif kind == "UNION" and len(tools) >= 2:
             pieces = after_count - (before_count - len(tools))
             if pieces >= 2:
@@ -277,6 +315,14 @@ def _register_with_extras(self):
         return result
 
     self.b["opBoolean"] = _std.Builtin("opBoolean", op_boolean)
+
+    # Onshape's feature warnings (a fillet skipped inside try/catch reports one): FS-Lite has no
+    # feature panel, so the message is kept as a build note instead of failing as unknown.
+    def report_feature_message(ctx, oid, message, *rest):
+        FEATURE_MESSAGES.append(str(message))
+
+    for name in ("reportFeatureWarning", "reportFeatureInfo"):
+        self.b[name] = _std.Builtin(name, report_feature_message)
 
 
 _std.StdLib._register = _register_with_extras
@@ -330,6 +376,7 @@ def has_sealed_cavity(result):
 
 def build(source, name, png_dir=None):
     DIAGNOSTICS.clear()
+    FEATURE_MESSAGES.clear()
     try:
         result = run_source(source)
     except Exception as err:  # interpreter bugs must not look like part failures
@@ -337,6 +384,8 @@ def build(source, name, png_dir=None):
     out = {"file": name, "ok": bool(result.ok), "error": result.error, "line": result.error_line, "seconds": round(result.seconds, 2)}
     if result.ok:
         out["notes"] = list(dict.fromkeys(DIAGNOSTICS))[:6]
+        if FEATURE_MESSAGES:
+            out["featureWarnings"] = list(dict.fromkeys(FEATURE_MESSAGES))[:6]
         try:
             out["metrics"] = result.metrics()
         except Exception as err:

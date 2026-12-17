@@ -30,6 +30,11 @@ covered by the MIT license above:
   https://huggingface.co/datasets/SadilKhan/Text2CAD
 - Files derived from BenchCAD (data/benchcad_refs.json.gz): CC BY 4.0.
   https://huggingface.co/datasets/BenchCAD/BenchCAD
+- The ai-cad example parts (data/aicad_examples/, copied unchanged) and the
+  FeatureScript converted from them (data/aicad_fs.json.gz): Apache License 2.0,
+  Copyright 2026 The ai-cad-labs project. See data/aicad_examples/LICENSE and
+  data/aicad_examples/NOTICE.
+  https://github.com/ai-cad-labs/ai-cad-example-projects
 - Onshape's FeatureScript standard library, downloaded into fs_sim/std/ by
   `npm run setup`: MIT, Copyright (c) PTC Inc.
 - onshape-fsgen (FS-Lite), downloaded into .fsgen/ by `npm run setup`: MIT.
