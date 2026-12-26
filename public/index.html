@@ -831,6 +831,7 @@
           <div class="btn-row">
             <button class="btn btn-success" id="copy-btn" onclick="copyCode('gen-output')" disabled>Copy to Clipboard</button>
             <button class="btn btn-ghost" id="verify-btn" onclick="verifyGeneratedCode()" disabled>Verify in Onshape</button>
+            <button class="btn btn-primary" id="send-onshape-btn" onclick="sendToOnshape()" disabled title="Adds the feature straight into one of your Onshape Part Studios">Send to Onshape</button>
             <button class="btn btn-ghost" onclick="sendToDebug()">Send to Debug</button>
           </div>
         </div>
@@ -1125,6 +1126,7 @@
   </div>
 </div>
 
+<script src="onshape-connect.js"></script>
 <script src="script.js"></script>
 </body>
 </html>

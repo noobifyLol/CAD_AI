@@ -15,6 +15,7 @@ import { authMiddleware, createAuthRouter, requireAuth } from "./Auth.js";
 import { createLearningService } from "./learning.js";
 import { DeepcadError, assessDeepcadFit, generateDeepcadFeature, generateFromLibrary, getDeepcadConfig, getVerificationConfig, verifyFeatureScript } from "./deepcadService.js";
 import { probeSimulator } from "./simulatorClient.js";
+import { authorizeUrl, checkState, exchangeCode, insertFeature, leaveForPickup, onshapeAppConfigured, onshapeClient, openGrant, sealGrant, takePickup } from "./onshapeApp.js";
 
 const app = express();
 
@@ -170,6 +171,64 @@ app.get("/health", (_req, res) => {
     deepcad: getDeepcadConfig(),
     verification: getVerificationConfig(),
   });
+});
+
+// ── Onshape app (see onshapeApp.js): connect an Onshape account, then send a part straight
+// into a Part Studio. /onshape is the panel Onshape shows inside a Part Studio.
+app.get("/onshape", (_req, res) => res.sendFile("onshape.html", { root: "public" }));
+app.get("/onshape/status", (_req, res) => res.json({ configured: onshapeAppConfigured() }));
+app.get("/onshape/oauth/start", (req, res) => {
+  if (!onshapeAppConfigured()) return res.status(503).send("The Onshape app is not set up on this server yet (ONSHAPE_OAUTH_CLIENT_ID / ONSHAPE_OAUTH_CLIENT_SECRET).");
+  res.redirect(authorizeUrl(req));
+});
+app.get("/onshape/oauth/callback", async (req, res) => {
+  // A small page that hands the sealed grant to the window that opened the sign-in, then closes.
+  const page = (payload) => `<!doctype html><meta charset="utf-8"><title>CAD AI + Onshape</title>
+<body style="font-family:system-ui;padding:24px">${payload.ok ? "Connected. You can close this window." : `Could not connect: ${String(payload.error).replace(/[<>&]/g, "")}`}
+<script>
+  const payload = ${JSON.stringify(payload).replace(/</g, "\\u003c")};
+  try { if (window.opener) window.opener.postMessage({ type: "cad-ai-onshape-grant", ...payload }, location.origin); } catch (e) {}
+  if (payload.ok) { try { localStorage.setItem("cadAiOnshapeGrant", payload.grant); } catch (e) {} setTimeout(() => window.close(), 800); }
+</script></body>`;
+  try {
+    if (!onshapeAppConfigured()) throw new Error("the Onshape app is not set up on this server");
+    if (req.query.error) throw new Error(String(req.query.error));
+    const pickup = checkState(req.query.state);
+    if (pickup === null) throw new Error("the sign-in link expired; try again");
+    const grant = sealGrant(await exchangeCode(req, req.query.code));
+    leaveForPickup(pickup, grant);
+    res.send(page({ ok: true, grant }));
+  } catch (err) {
+    console.warn("[onshape] connect failed:", err.message);
+    res.status(400).send(page({ ok: false, error: err.message }));
+  }
+});
+app.get("/onshape/oauth/pickup", (req, res) => {
+  const grant = takePickup(req.query.code);
+  res.json(grant ? { ok: true, grant } : { ok: false });
+});
+app.post("/onshape/insert", async (req, res) => {
+  const grant = openGrant(req.get("x-onshape-grant"));
+  if (!onshapeAppConfigured()) return res.status(503).json({ error: "The Onshape app is not set up on this server yet." });
+  if (!grant) return res.status(401).json({ error: "Connect your Onshape account first.", needsConnect: true });
+  const code = String(req.body.code || "");
+  if (!/defineFeature\s*\(/.test(code) || code.length > 400_000) return res.status(400).json({ error: "No FeatureScript feature to send." });
+  const client = onshapeClient(grant, req.body.server);
+  try {
+    const result = await insertFeature(client, {
+      documentId: req.body.documentId,
+      workspaceId: req.body.workspaceId,
+      elementId: req.body.elementId,
+      code,
+      name: req.body.name,
+    });
+    console.log(`[onshape] insert status=${result.status}`);
+    res.json({ ...result, grant: sealGrant(client.grant) });
+  } catch (err) {
+    console.warn("[onshape] insert failed:", err.message);
+    const status = err.status === 401 ? 401 : err.status === 400 ? 400 : 502;
+    res.status(status).json({ error: err.message, needsConnect: status === 401 });
+  }
 });
 
 app.post("/auth/signup", authRoutes.signup);

@@ -272,6 +272,8 @@ function setOutput(id, code, copyBtnId, generationId = null) {
   if (id === 'gen-output') {
     const verifyBtn = document.getElementById('verify-btn');
     if (verifyBtn) verifyBtn.disabled = !code;
+    const sendBtn = document.getElementById('send-onshape-btn');
+    if (sendBtn) sendBtn.disabled = !code;
     renderVerification(null);
   }
 }
@@ -1159,4 +1161,40 @@ function loadHistoryItem(jsonStr) {
       closeHistory();
     }
   } catch { /* ignore */ }
+}
+
+
+// ── Send to Onshape (public/onshape-connect.js, server: onshapeApp.js) ──
+// Adds the generated feature straight into a Part Studio of the user's: a Feature Studio is
+// made with the code and the feature is added at its default sizes; Onshape says if it built.
+window.CadAiOnshape?.status();
+async function sendToOnshape() {
+  const code = document.getElementById('gen-output').textContent;
+  if (!/defineFeature\s*\(/.test(code)) return;
+  const onshape = window.CadAiOnshape;
+  if (!(await onshape.status())) {
+    setStatus('gen-status', 'Sending to Onshape is not set up on this server yet. Copy the code and paste it into a Feature Studio instead.', 'warn');
+    return;
+  }
+  const saved = localStorage.getItem('cadAiOnshapeTarget') || '';
+  let target = onshape.parseUrl(saved);
+  if (!target) {
+    const url = window.prompt('Open the Part Studio in Onshape, copy the address bar and paste it here:', saved);
+    target = onshape.parseUrl(url);
+    if (!target) { if (url) setStatus('gen-status', 'That is not a Part Studio address (it should contain /documents/.../w/.../e/...).', 'error'); return; }
+    localStorage.setItem('cadAiOnshapeTarget', url.trim());
+  }
+  const btn = document.getElementById('send-onshape-btn');
+  btn.disabled = true;
+  setStatus('gen-status', onshape.grant() ? 'Adding the part to your Onshape Part Studio...' : 'Sign in to Onshape in the window that opened...', 'loading');
+  try {
+    const label = partSession[partSession.length - 1]?.featureLabel || '';
+    const result = await onshape.insert({ code, name: label, target });
+    setStatus('gen-status', result.message, result.ok ? 'ok' : 'error');
+  } catch (e) {
+    if (/not a Part Studio|Open a Part Studio|404/.test(e.message)) localStorage.removeItem('cadAiOnshapeTarget');
+    setStatus('gen-status', `Could not send to Onshape: ${e.message}`, 'error');
+  } finally {
+    btn.disabled = false;
+  }
 }

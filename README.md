@@ -121,6 +121,25 @@ npm run test:e2e -- "Create a coffee mug with a handle, 80 mm across and 95 mm t
 
 Got a red error? Paste the code and the error into the **Debug** tab and click **Fix Code**.
 
+Or skip the copying: **Send to Onshape** adds the feature straight into a Part Studio of yours (paste the Part Studio's address once and connect your Onshape account). Onshape builds it right away and the site says whether it built.
+
+### CAD AI inside Onshape (the Onshape app)
+
+The site also runs as a panel inside a Part Studio (`/onshape`): type a prompt, and the part is generated, checked and added to the Part Studio as an editable custom feature. Each user connects their own Onshape account (OAuth), and the site only creates a Feature Studio and adds one feature in the document they have open. Nothing is stored on the server: the user's sign-in travels in an encrypted token their browser keeps (`onshapeApp.js`).
+
+To turn it on (free):
+
+1. In the Onshape developer portal (https://dev-portal.onshape.com), create an **OAuth application**:
+   - Redirect URL: `https://<your site>/onshape/oauth/callback`
+   - App (OAuth) URL: `https://<your site>/onshape`
+   - Permissions: read and write documents (the Feature Studio and the feature are written into the user's document).
+2. Copy the client ID and secret into Render's Environment (and `.env` to try it locally) as `ONSHAPE_OAUTH_CLIENT_ID` and `ONSHAPE_OAUTH_CLIENT_SECRET`.
+3. On the app's **Extensions** tab, add an extension:
+   - Location: **Element right panel**, Context: **Part Studio**
+   - Action URL: `https://<your site>/onshape?documentId={$documentId}&workspaceOrVersion={$workspaceOrVersion}&workspaceId={$workspaceOrVersionId}&elementId={$elementId}`
+4. To use it yourself, create an App Store entry for the app (it can stay private) and subscribe to it; the CAD AI panel then shows in your Part Studios.
+5. To list it publicly, finish Onshape's launch checklist, ask onshape-developer-relations@ptc.com for the developer agreement, and press **Request** under "Request to make store entry public". Reviewers want a short guide or video and a reason for each permission (read: none needed beyond the open document; write: to create the Feature Studio and add the feature).
+
 ### Prompts that work
 
 Specific beats vague, every time.

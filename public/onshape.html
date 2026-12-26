@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CAD AI for Onshape</title>
+<style>
+  :root { color-scheme: light; --ink: #1d2733; --muted: #5d6b7a; --line: #d5dce4; --accent: #1f6feb; --ok: #1a7f37; --warn: #9a6700; --bad: #cf222e; }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 12px; font: 13px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink); background: #fff; }
+  h1 { font-size: 15px; margin: 0 0 2px; }
+  .sub { color: var(--muted); margin: 0 0 10px; }
+  textarea, input { width: 100%; font: inherit; padding: 8px; border: 1px solid var(--line); border-radius: 6px; }
+  textarea { min-height: 92px; resize: vertical; }
+  button { font: inherit; padding: 7px 12px; border-radius: 6px; border: 1px solid var(--line); background: #f6f8fa; cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button:disabled { opacity: .55; cursor: default; }
+  .row { display: flex; gap: 8px; align-items: center; margin: 8px 0; flex-wrap: wrap; }
+  .grow { flex: 1; }
+  .status { margin: 8px 0; padding: 8px; border-radius: 6px; background: #f6f8fa; white-space: pre-wrap; }
+  .status.ok { background: #dafbe1; color: var(--ok); }
+  .status.warn { background: #fff8c5; color: var(--warn); }
+  .status.bad { background: #ffebe9; color: var(--bad); }
+  ol.steps { margin: 6px 0; padding-left: 18px; color: var(--muted); }
+  ol.steps li.active { color: var(--ink); font-weight: 600; }
+  .muted { color: var(--muted); }
+  details { margin-top: 10px; }
+  pre { max-height: 220px; overflow: auto; background: #f6f8fa; padding: 8px; border-radius: 6px; font-size: 11px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+  <h1>CAD AI</h1>
+  <p class="sub">Describe a part; it is built, checked and added to this Part Studio as an editable custom feature.</p>
+
+  <div id="connect-box" class="row" hidden>
+    <span class="grow muted" id="connect-text">Connect your Onshape account so parts can be added to your documents.</span>
+    <button id="connect-btn" class="primary">Connect Onshape</button>
+  </div>
+
+  <div id="url-box" hidden>
+    <label class="muted" for="target-url">Part Studio address (open it in Onshape and copy the address bar):</label>
+    <input id="target-url" placeholder="https://cad.onshape.com/documents/.../w/.../e/...">
+  </div>
+
+  <textarea id="prompt" placeholder="e.g. a pillow block bearing housing, 120 x 35 x 15 mm base with two mounting slots and a 40 mm bore"></textarea>
+  <div class="row">
+    <button id="generate-btn" class="primary grow">Generate and add</button>
+    <button id="new-btn" hidden>New part</button>
+  </div>
+  <ol class="steps" id="steps" hidden></ol>
+  <div class="status" id="status" hidden></div>
+  <div class="row" id="retry-row" hidden>
+    <button id="insert-btn">Add to Part Studio again</button>
+  </div>
+  <details id="code-box" hidden>
+    <summary>FeatureScript</summary>
+    <pre id="code"></pre>
+  </details>
+
+<script src="/onshape-connect.js"></script>
+<script>
+(() => {
+  const q = new URLSearchParams(location.search);
+  // Inside Onshape the panel gets these from its action URL / default query parameters.
+  const target = {
+    documentId: q.get('documentId') || '',
+    workspaceId: q.get('workspaceId') || q.get('workspaceOrVersionId') || '',
+    elementId: q.get('elementId') || '',
+    server: /^https:\/\/[a-z0-9-]+\.onshape\.com$/i.test(q.get('server') || '') ? q.get('server') : 'https://cad.onshape.com',
+  };
+  const readOnly = (q.get('workspaceOrVersion') || 'w') !== 'w';
+  const inOnshape = window.parent !== window && Boolean(q.get('server'));
+  const onshape = window.CadAiOnshape;
+  const $ = id => document.getElementById(id);
+  let configured = false;
+  let session = []; // [{prompt, code, featureName, featureLabel}] for follow-up edits
+  let last = null;
+
+  // Onshape sends nothing until the panel says hello; keepAlive stops it timing out.
+  if (inOnshape) {
+    const hello = messageName => window.parent.postMessage({ documentId: target.documentId, workspaceId: target.workspaceId, elementId: target.elementId, messageName }, target.server);
+    hello('applicationInit');
+    setInterval(() => hello('keepAlive'), 4 * 60 * 1000);
+  }
+
+  const setStatus = (text, kind = '') => { const el = $('status'); el.hidden = !text; el.textContent = text; el.className = `status ${kind}`; };
+  const destination = () => (target.documentId && target.elementId ? target : onshape.parseUrl($('target-url').value));
+  const refreshConnect = () => { $('connect-box').hidden = !configured || Boolean(onshape.grant()); };
+
+  $('url-box').hidden = Boolean(target.documentId && target.elementId);
+  const savedUrl = localStorage.getItem('cadAiOnshapeTarget');
+  if (savedUrl && !$('url-box').hidden) $('target-url').value = savedUrl;
+  $('target-url').addEventListener('change', () => localStorage.setItem('cadAiOnshapeTarget', $('target-url').value.trim()));
+
+  onshape.status().then(value => {
+    configured = value;
+    refreshConnect();
+    if (!configured) setStatus('The Onshape connection is not set up on this server yet, so parts come out as code to paste into a Feature Studio.', 'warn');
+  });
+  onshape.onChange(refreshConnect);
+
+  $('connect-btn').onclick = async () => {
+    setStatus('Finish signing in to Onshape in the window that opened.');
+    try {
+      await onshape.connect();
+      setStatus('Connected to Onshape.', 'ok');
+      if (last?.code) insert();
+    } catch (err) {
+      setStatus(err.message, 'bad');
+    }
+  };
+
+  function watch(progressId) {
+    const list = $('steps');
+    list.hidden = false;
+    list.replaceChildren();
+    let stopped = false;
+    const poll = async () => {
+      if (stopped) return;
+      try {
+        const p = await (await fetch(`/progress/${progressId}`)).json();
+        const steps = (p.steps || []).filter(step => step !== 'Done');
+        list.replaceChildren(...steps.slice(-6).map((step, i, all) => {
+          const li = document.createElement('li');
+          li.textContent = step;
+          if (i === all.length - 1) li.className = 'active';
+          return li;
+        }));
+      } catch { /* next poll */ }
+      if (!stopped) setTimeout(poll, 1500);
+    };
+    poll();
+    return () => { stopped = true; };
+  }
+
+  // The /generate answer, or the copy the server keeps under the progress id when the
+  // connection drops (proxy timeouts on long parts).
+  async function answerFor(request, progressId) {
+    try {
+      const response = await request;
+      return { ok: response.ok, data: JSON.parse(await response.text()) };
+    } catch { /* collect the stored answer */ }
+    for (const started = Date.now(); Date.now() - started < 5 * 60 * 1000;) {
+      await new Promise(resolve => setTimeout(resolve, 3000));
+      try {
+        const p = await (await fetch(`/progress/${progressId}`)).json();
+        if (p.known === false) throw new Error('The server restarted; press Generate again.');
+        if (p.done && p.result) return { ok: p.result.status < 400, data: p.result.body };
+      } catch (err) { if (/restarted/.test(err.message)) throw err; }
+    }
+    throw new Error('The server did not answer; press Generate again.');
+  }
+
+  async function generate() {
+    const prompt = $('prompt').value.trim();
+    if (!prompt) return;
+    const progressId = `o${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+    const body = session.length ? { prompt, history: session.slice(-4), progressId } : { prompt, progressId };
+    $('generate-btn').disabled = true;
+    $('retry-row').hidden = true;
+    setStatus('Making your part (usually 20 to 90 seconds)...');
+    const stop = watch(progressId);
+    try {
+      const { ok, data } = await answerFor(fetch('/generate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }), progressId);
+      if (!ok || !data.code) throw new Error(data.error || 'Could not make a part that builds.');
+      last = data;
+      if (!String(data.generationMode || '').startsWith('edit')) session = [];
+      if (data.generationMode !== 'edit_not_applied') session = [...session, { prompt, code: data.code, featureName: data.featureName, featureLabel: data.featureLabel }].slice(-6);
+      $('code').textContent = data.code;
+      $('code-box').hidden = false;
+      $('new-btn').hidden = false;
+      $('prompt').value = '';
+      $('prompt').placeholder = 'Describe a change to this part, or press "New part".';
+      const caution = (data.warnings || []).find(w => /^(Check this part|This part leaves out|The AI's attempts kept)/.test(w));
+      setStatus(`Made "${data.featureLabel}".${caution ? ` ${caution}` : ''}`, caution ? 'warn' : 'ok');
+      await insert();
+    } catch (err) {
+      setStatus(err.message, 'bad');
+    } finally {
+      stop();
+      $('steps').hidden = true;
+      $('generate-btn').disabled = false;
+    }
+  }
+
+  async function insert() {
+    if (!last?.code) return;
+    const before = $('status').textContent;
+    const kind = $('status').className.replace('status', '').trim();
+    if (!configured) { setStatus(`${before}\nCopy the FeatureScript below into a Feature Studio (Ctrl+A, paste), then add the feature from the Part Studio's custom features.`, kind); $('code-box').open = true; return; }
+    if (readOnly) { setStatus(`${before}\nThis is a version, not a workspace: open the workspace to add parts. The code is below.`, 'warn'); return; }
+    const where = destination();
+    if (!where) { setStatus(`${before}\nPaste the address of the Part Studio to add the part to (above), then press "Add to Part Studio again".`, 'warn'); $('retry-row').hidden = false; return; }
+    // A popup only opens from a click, so without a connection the user presses Connect.
+    if (!onshape.grant()) { setStatus(`${before}\nPress "Connect Onshape" above, and the part will be added.`, kind); refreshConnect(); return; }
+    setStatus(`${before}\nAdding it to your Part Studio...`, kind);
+    try {
+      const data = await onshape.insert({ code: last.code, name: last.featureLabel, target: where });
+      setStatus(`${before}\n${data.message}`, data.ok ? (kind === 'warn' ? 'warn' : 'ok') : 'bad');
+      $('retry-row').hidden = data.ok;
+    } catch (err) {
+      setStatus(`${before}\n${err.message}`, 'bad');
+      $('retry-row').hidden = false;
+    }
+  }
+
+  $('generate-btn').onclick = generate;
+  $('insert-btn').onclick = insert;
+  $('new-btn').onclick = () => { session = []; last = null; $('new-btn').hidden = true; $('code-box').hidden = true; $('prompt').placeholder = 'Describe a new part'; setStatus(''); };
+  $('prompt').addEventListener('keydown', event => { if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) generate(); });
+})();
+</script>
+</body>
+</html>
