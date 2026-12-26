@@ -91,3 +91,27 @@ export function benchcadInfo() {
   const parts = load();
   return { parts: parts.length, families: new Set(parts.map(p => p.family)).size };
 }
+
+/**
+ * Standard parts that share words with the prompt, best first, for the AI to choose from
+ * (datasetChooser.js). Loose on purpose: the AI decides whether one is really the object.
+ * Returns [{ family, label, what, source, code, standard }].
+ */
+export function standardPartCandidates(prompt, limit = 6) {
+  const asked = new Set(words(prompt).filter(w => !FILLER.has(w) && w.length > 1));
+  if (!asked.size) return [];
+  const parts = load();
+  const scored = [];
+  for (const family of new Set(parts.map(p => p.family))) {
+    const variants = parts.filter(p => p.family === family).sort((a, b) => b.ops - a.ops);
+    const part = variants[0];
+    const name = family.split("_");
+    const described = new Set([...name, ...words(part.label), ...words(part.what)]);
+    const nameHits = name.filter(w => asked.has(w)).length;
+    const otherHits = [...asked].filter(w => described.has(w) && !name.includes(w)).length;
+    if (!nameHits && otherHits < 2) continue;
+    const label = part.label || name.map(w => w.length <= 1 ? w.toUpperCase() : w[0].toUpperCase() + w.slice(1)).join(" ");
+    scored.push({ score: nameHits * 3 + otherHits, family, label, what: part.what || "", source: part.source, code: part.code, standard: part.standard });
+  }
+  return scored.sort((a, b) => b.score - a.score).slice(0, limit).map(({ score, ...rest }) => rest);
+}

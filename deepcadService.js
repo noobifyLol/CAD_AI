@@ -12,7 +12,7 @@ import { compileCadSequenceToFeatureScript } from "./deepcadCompiler.js";
 import { isOnshapeConfigured, testCompileFeatureScript } from "./onshapeClient.js";
 import { simulateFeatureScript, simulatorStatus } from "./simulatorClient.js";
 import { namesSeveralParts, validateFeatureScriptStrict } from "./ai.js";
-import { libraryInfo, matchLibraryParts } from "./deepcadLibrary.js";
+import { libraryInfo, matchLibraryParts, readSequence } from "./deepcadLibrary.js";
 import { localBuildFeatureScript } from "./localBuild.js";
 
 const MODEL_URL = String(process.env.DEEPCAD_MODEL_URL || "").trim().replace(/\/+$/, "");
@@ -52,8 +52,14 @@ export function parseOverallSizeInches(prompt) {
 }
 
 /** "A 60 mm plate with a raised slot boss..." → "A 60 mm plate with a raised slot boss" (≤ 40 chars, whole words). */
+// "a desk organizer with three compartments" -> "Desk Organizer": the object, not the whole request.
 function labelFromPrompt(prompt) {
-  const words = String(prompt || "").trim().replace(/[^\w\s.-]/g, "").split(/\s+/).filter(Boolean);
+  const head = String(prompt || "").trim()
+    .replace(/^(please\s+)?((make|create|design|generate|build|model|draw|give)( me)?|i (need|want))\s+/i, "")
+    .replace(/^(an?|the|one)\s+/i, "")
+    .split(/\s+(?:with|for|to|that|which|having|so|where|in|on|made)\s+|\s+\d|[,;:(]/i)[0];
+  const words = head.replace(/[^\w\s.-]/g, "").split(/\s+/).filter(Boolean)
+    .map(word => /^[a-z]/.test(word) && word.length > 1 ? word[0].toUpperCase() + word.slice(1) : word);
   let label = "";
   for (const word of words) {
     if (`${label} ${word}`.trim().length > 40) break;
@@ -145,6 +151,15 @@ export async function generateFromLibrary(prompt, { sizeInches = null, featureLa
     if (result) return result;
   }
   return null;
+}
+
+/**
+ * One library part chosen by the AI (datasetChooser.js), compiled at the prompt's size and
+ * test-built. Same result shape as generateFromLibrary, or null when it does not build.
+ */
+export async function buildChosenLibraryPart(prompt, hit, { featureLabel = null } = {}) {
+  const sequence = readSequence(hit.part);
+  return buildLibraryMatch(String(prompt || ""), { part: hit.part, sequence, coverage: Number(hit.coverage) || 0 }, { featureLabel, started: Date.now() });
 }
 
 // One library candidate, compiled and test-built; null unless it builds as a single sound piece.

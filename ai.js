@@ -27,6 +27,8 @@ const DEFAULT_CODE_GENERATION_MODEL = "openai/gpt-oss-120b";
 // 2026-08-31 (confirmed via GET /openai/v1/models), same fate as llama-4-scout below.
 const DEFAULT_STRONG_TEXT_MODEL = "qwen/qwen3.8-27b";
 const DEFAULT_FAST_MODEL = "openai/gpt-oss-20b";
+// The AI choosing a part from the datasets (datasetChooser.js); DATASET_CHOICE=false turns it off.
+const ENABLE_DATASET_CHOICE = process.env.DATASET_CHOICE !== "false";
 
 const CODE_GENERATION_MODEL = process.env.GROQ_GENERATION_MODEL
   || process.env.GROQ_CODE_MODEL
@@ -6782,6 +6784,98 @@ function curatedFallback(prompt, dims) {
   return counted && !/\bisInteger\s*\(/.test(result.code) ? null : result;
 }
 
+const DATASET_NAMES = {
+  example: "hand-checked examples",
+  standard: "standard parts (BenchCAD and ai-cad)",
+  deepcad: "DeepCAD/Text2CAD dataset",
+};
+
+/**
+ * The AI picks the part from the datasets (datasetChooser.js): candidates from the hand-checked
+ * examples, the standard parts and the DeepCAD library, one short model call, then the pick is
+ * test-built. Returns { fit: "exact" | "close", candidate, reason, result } or null.
+ */
+async function aiDatasetChoice(prompt, dims, requestId) {
+  let chooser;
+  let candidates;
+  try {
+    chooser = await import("./datasetChooser.js");
+    candidates = chooser.gatherCandidates(prompt, { examples: selectFsExamplesForPrompt(prompt, dims, 6, 1) });
+  } catch (err) {
+    console.warn(`[AI] Dataset candidates failed: ${err.message}`);
+    return null;
+  }
+  if (!candidates.length) return null;
+  reportProgress(`Letting the AI choose from ${candidates.length} dataset parts`);
+  let choice = null;
+  try {
+    const raw = await chat(chooser.choiceMessages(prompt, candidates), "openai/gpt-oss-120b", ["openai/gpt-oss-20b"], {
+      stage: "generation",
+      affinity: `${requestId}:choose`,
+      maxCompletionTokens: 900,
+      reasoningEffort: "low",
+      jsonSchema: chooser.CHOICE_JSON_SCHEMA,
+    });
+    choice = chooser.readChoice(parseLenientJson(raw), candidates);
+  } catch (err) {
+    console.warn(`[AI] Dataset choice failed: ${String(err?.message || err).slice(0, 160)}`);
+    return null;
+  }
+  console.log(`[AI] Dataset choice: ${choice ? `${choice.candidate.id} ${choice.fit} "${choice.candidate.name.slice(0, 90)}"` : "none"}`);
+  if (!choice) return null;
+  const result = await buildDatasetChoice(prompt, choice, dims);
+  if (!result) console.log(`[AI] The chosen dataset part ${choice.candidate.id} did not build as one piece; not used.`);
+  return result ? { ...choice, result } : null;
+}
+
+async function buildDatasetChoice(prompt, { candidate, fit, reason }, dims = {}) {
+  const { source, ref } = candidate;
+  let code;
+  let featureLabel;
+  let note = "";
+  if (source === "deepcad") {
+    const { buildChosenLibraryPart } = await import("./deepcadService.js");
+    const label = dims.featureLabel && !/\s(with|for|to|that)\s/i.test(dims.featureLabel) ? dims.featureLabel : null;
+    const built = await buildChosenLibraryPart(prompt, ref, { featureLabel: label }).catch(() => null);
+    if (!built?.code) return null;
+    code = built.code;
+    featureLabel = built.featureLabel;
+    note = built.warnings?.find(w => /^No size in the prompt/.test(w)) || "";
+  } else {
+    if (source === "example") {
+      const customized = applyPromptToExample(ref.content, prompt);
+      code = customized.applied.length > 0 && validateFeatureScriptStrict(customized.code).ok ? customized.code : ref.content;
+      featureLabel = ref.title;
+    } else {
+      code = ref.code;
+      featureLabel = ref.label;
+      note = 'Sizes are millimeters; change "Scale (%)" in the feature dialog.';
+    }
+    const build = await localBuildFeatureScript(code);
+    if (build.ok === false) return null;
+    if ((build.metrics?.bodies || 1) > 1 && !namesSeveralParts(prompt)) return null;
+  }
+  const featureName = code.match(/export const (\w+)/)?.[1] || "datasetPart";
+  const from = DATASET_NAMES[source];
+  const warnings = [fit === "exact"
+    ? `Picked by the AI from the ${from}: "${candidate.name.slice(0, 120)}". ${reason}`
+    : `Closest design the AI found in the ${from}: "${candidate.name.slice(0, 120)}". It is the same kind of object but not everything you asked for: ${reason}`];
+  if (note) warnings.push(note);
+  return {
+    code,
+    featureName,
+    featureLabel,
+    thinking: `The AI compared ${from} candidates with the request and chose "${candidate.name.slice(0, 120)}" (${fit} fit): ${reason} It was test-built before being returned.`,
+    reasoning: `Chosen by the AI from the ${from}: "${candidate.name.slice(0, 120)}".`,
+    dims: { shape: "DATASET_PART", featureName, featureLabel, confidence: fit === "exact" ? "HIGH" : "MEDIUM" },
+    generationMode: fit === "exact" ? "dataset_choice" : "dataset_choice_close",
+    completionLevel: "full",
+    warnings,
+    omissions: [],
+    orchestration: { status: "completed", completionLevel: "full", failedPass: null, passes: { fallback: { used: `dataset_choice:${source}` } }, warnings: [], omissions: [] },
+  };
+}
+
 async function datasetLibraryFallback(prompt) {
   reportProgress(`Looking for the closest real part in ${datasetLabel()}`);
   try {
@@ -8599,6 +8693,15 @@ export async function generateFeatureScript(prompt, options = {}) {
     // No strong match (novel/complex shape) → typed-plan generation first
     // (Tier 2), with the GTF loop as fallback.
     let bestCandidate = null;
+    // The AI picks from the datasets first. A short request ("a phone stand", "a coat hook")
+    // that a dataset part fully matches gets it directly; otherwise the pick is kept as the
+    // backup in place of keyword-matched fallbacks (a NEMA 17 bracket became a flat plate).
+    const statedSizeCount = (String(prompt).match(/\d+(?:\.\d+)?\s*(?:mm|cm|in(?:ch(?:es)?)?\b|"|millimet)/gi) || []).length;
+    const datasetChoice = ENABLE_DATASET_CHOICE ? await aiDatasetChoice(prompt, dims, requestId) : null;
+    if (datasetChoice?.fit === "exact" && statedSizeCount <= 2 && String(prompt).split(/\s+/).length <= 30) {
+      console.log(`[AI] Using the AI's dataset pick: ${datasetChoice.candidate.name.slice(0, 80)}`);
+      return datasetChoice.result;
+    }
     const strongExampleMatch = selectFsExamplesForPrompt(prompt, dims, 1, 2);
     // A long, fully dimensioned spec ("80mm housing, 2.5mm wall, six 3mm holes on a 50mm circle")
     // also goes to the plan first: at that prompt size the loop drops the worked example anyway
@@ -8839,7 +8942,7 @@ export async function generateFeatureScript(prompt, options = {}) {
     if (shouldForceGuaranteedResult) {
       // Real CAD data before hand-written templates: the closest part from the downloaded
       // DeepCAD/Text2CAD dataset, already test-built by the local checkers.
-      const guaranteedResult = curatedFallback(prompt, dims) || (await datasetLibraryFallback(prompt)) || buildGuaranteedFeatureScript(prompt, dims, learningContext, retrieval);
+      const guaranteedResult = datasetChoice?.result || curatedFallback(prompt, dims) || (await datasetLibraryFallback(prompt)) || buildGuaranteedFeatureScript(prompt, dims, learningContext, retrieval);
       if (guaranteedResult?.code) {
         selectedCode = guaranteedResult.code;
         selectedFeatureName = guaranteedResult.featureName || selectedFeatureName;
