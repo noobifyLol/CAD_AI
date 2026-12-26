@@ -15,7 +15,7 @@ import { authMiddleware, createAuthRouter, requireAuth } from "./Auth.js";
 import { createLearningService } from "./learning.js";
 import { DeepcadError, assessDeepcadFit, generateDeepcadFeature, generateFromLibrary, getDeepcadConfig, getVerificationConfig, verifyFeatureScript } from "./deepcadService.js";
 import { probeSimulator } from "./simulatorClient.js";
-import { authorizeUrl, checkState, exchangeCode, insertFeature, leaveForPickup, onshapeAppConfigured, onshapeClient, openGrant, sealGrant, takePickup } from "./onshapeApp.js";
+import { authorizeUrl, checkAppCredentials, checkState, exchangeCode, insertFeature, leaveForPickup, onshapeAppConfigured, onshapeClient, openGrant, sealGrant, takePickup } from "./onshapeApp.js";
 
 const app = express();
 
@@ -176,7 +176,16 @@ app.get("/health", (_req, res) => {
 // ── Onshape app (see onshapeApp.js): connect an Onshape account, then send a part straight
 // into a Part Studio. /onshape is the panel Onshape shows inside a Part Studio.
 app.get("/onshape", (_req, res) => res.sendFile("onshape.html", { root: "public" }));
-app.get("/onshape/status", (_req, res) => res.json({ configured: onshapeAppConfigured() }));
+// configured: keys are set; credentials: whether Onshape accepts them ("ok", "bad_client", "unknown").
+app.get("/onshape/status", async (_req, res) => {
+  const credentials = await checkAppCredentials();
+  res.json({ configured: onshapeAppConfigured() && credentials !== "bad_client", credentials });
+});
+if (onshapeAppConfigured()) {
+  checkAppCredentials().then(result => console.log(`[Onshape app] ${{ ok: "keys accepted by Onshape", bad_client: "Onshape REJECTED the client ID and secret: they are not from the same OAuth app", unknown: "could not reach Onshape to check the keys" }[result] || result}`));
+} else {
+  console.log("[Onshape app] not set up (no ONSHAPE_OAUTH_CLIENT_ID / ONSHAPE_OAUTH_CLIENT_SECRET)");
+}
 app.get("/onshape/oauth/start", (req, res) => {
   if (!onshapeAppConfigured()) return res.status(503).send("The Onshape app is not set up on this server yet (ONSHAPE_OAUTH_CLIENT_ID / ONSHAPE_OAUTH_CLIENT_SECRET).");
   res.redirect(authorizeUrl(req));

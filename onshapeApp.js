@@ -21,12 +21,50 @@ const OAUTH_BASE = "https://oauth.onshape.com/oauth";
 const DEFAULT_SERVER = "https://cad.onshape.com";
 const API_VERSION = "v10";
 
+// The app's ID and secret: ONSHAPE_OAUTH_CLIENT_ID/SECRET, or the older ONSHAPE_CLIENT_ID/SECRET
+// names. Always taken as a pair, so a new secret is never sent with another app's ID.
+function credentials() {
+  const env = process.env;
+  const clean = value => String(value || "").trim().replace(/^["']|["']$/g, "");
+  if (clean(env.ONSHAPE_OAUTH_CLIENT_ID) && clean(env.ONSHAPE_OAUTH_CLIENT_SECRET)) return { id: clean(env.ONSHAPE_OAUTH_CLIENT_ID), secret: clean(env.ONSHAPE_OAUTH_CLIENT_SECRET) };
+  if (clean(env.ONSHAPE_CLIENT_ID) && clean(env.ONSHAPE_CLIENT_SECRET)) return { id: clean(env.ONSHAPE_CLIENT_ID), secret: clean(env.ONSHAPE_CLIENT_SECRET) };
+  return null;
+}
+
 export function onshapeAppConfigured() {
-  return Boolean(process.env.ONSHAPE_OAUTH_CLIENT_ID && process.env.ONSHAPE_OAUTH_CLIENT_SECRET);
+  return Boolean(credentials());
+}
+
+/**
+ * Whether Onshape accepts the app's ID and secret, without anyone signing in: a token request
+ * with a made-up refresh token fails with invalid_grant when the app is known and with
+ * unauthorized_client / invalid_client when the ID and secret do not belong together.
+ * Resolves "ok", "bad_client" or "unknown" (network trouble); cached per ID and secret.
+ */
+let clientCheck = null;
+export function checkAppCredentials() {
+  const pair = credentials();
+  if (!pair) return Promise.resolve("not_configured");
+  const key = crypto.createHash("sha256").update(`${pair.id}:${pair.secret}`).digest("hex");
+  if (clientCheck?.key === key) return clientCheck.result;
+  const result = fetch(`${OAUTH_BASE}/token`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
+    body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: "cad-ai-credential-check", client_id: pair.id, client_secret: pair.secret }),
+    signal: AbortSignal.timeout(10_000),
+  }).then(async response => {
+    const data = await response.json().catch(() => ({}));
+    if (data.error === "invalid_grant") return "ok";
+    if (/client/.test(String(data.error || ""))) return "bad_client";
+    return "unknown";
+  }).catch(() => "unknown");
+  clientCheck = { key, result };
+  result.then(value => { if (value === "unknown" && clientCheck?.key === key) clientCheck = null; });
+  return result;
 }
 
 function secretKey() {
-  return crypto.createHash("sha256").update(`cad-ai-onshape-grant:${process.env.ONSHAPE_OAUTH_CLIENT_SECRET || ""}`).digest();
+  return crypto.createHash("sha256").update(`cad-ai-onshape-grant:${credentials()?.secret || ""}`).digest();
 }
 
 /** Encrypts the token set into an opaque string the browser keeps. */
@@ -96,7 +134,7 @@ export function redirectUrl(req) {
 export function authorizeUrl(req) {
   const params = new URLSearchParams({
     response_type: "code",
-    client_id: process.env.ONSHAPE_OAUTH_CLIENT_ID,
+    client_id: credentials()?.id,
     redirect_uri: redirectUrl(req),
     state: makeState(String(req.query.pickup || "")),
   });
@@ -106,8 +144,8 @@ export function authorizeUrl(req) {
 async function tokenRequest(fields) {
   const body = new URLSearchParams({
     ...fields,
-    client_id: process.env.ONSHAPE_OAUTH_CLIENT_ID,
-    client_secret: process.env.ONSHAPE_OAUTH_CLIENT_SECRET,
+    client_id: credentials()?.id,
+    client_secret: credentials()?.secret,
   });
   const response = await fetch(`${OAUTH_BASE}/token`, {
     method: "POST",
