@@ -8804,8 +8804,10 @@ export async function generateFeatureScript(prompt, options = {}) {
     }
     if (!bestCandidate) {
       bestCandidate = await runGenerateTestFixLoop(prompt, dims, learningContext, retrieval, requestId);
-      if (planFallback && !bestCandidate?.ok) {
-        console.log("[AI] The detailed generator found nothing that builds; using the built plan result with a note.");
+      // Also when the detailed generator's part falls apart and the plan's is one piece (a statue
+      // came back in 4 loose pieces while the plan had built it whole with one buried detail).
+      if (planFallback && (!bestCandidate?.ok || (bestCandidate.looseBodies && !planFallback.looseBodies))) {
+        console.log(bestCandidate?.ok ? "[AI] The detailed generator's part is in loose pieces; using the one-piece plan result with a note." : "[AI] The detailed generator found nothing that builds; using the built plan result with a note.");
         bestCandidate = planFallback;
       }
     }
