@@ -1051,7 +1051,9 @@ class Geom:
 
     def measure(self, interp, args, fn, what):
         ctx = self.ctx(args[0])
-        refs = self.query(ctx, arg_map(interp, args[1], what)["entities"])
+        # std's evVolume passes "bodies" (qEntityFilter of the user's entities); evArea/evLength pass "entities".
+        arg = arg_map(interp, args[1], what)
+        refs = self.query(ctx, arg["entities"] if "entities" in arg else arg["bodies"])
         if not refs:
             raise FSError(f"{what}: no entities")
         return sum(fn(r) for r in refs)
