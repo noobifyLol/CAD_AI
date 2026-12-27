@@ -225,6 +225,23 @@ def _parallel_edges(query, direction):
     return _std.QFilter(_std.need_query(query, "qParallelEdges", "queryToFilter"), keep)
 
 
+# OCCT can report a fillet or chamfer as done and hand back a broken solid when the size is too big
+# for the edges (a 0.15 in radius on every edge of a 0.2 in plate came out with MORE volume than
+# the plate); Onshape fails that operation, so FS-Lite must too.
+_original_blend = _G._blend
+
+
+def _checked_blend(make, body_shape, edges, size, what):
+    from OCP.BRepCheck import BRepCheck_Analyzer
+    shape, mk = _original_blend(make, body_shape, edges, size, what)
+    if not BRepCheck_Analyzer(shape).IsValid():
+        raise _std.FSError(f"{what} failed (size too large for these edges: the result is not a valid solid)")
+    return shape, mk
+
+
+_G._blend = _checked_blend
+
+
 _original_register = _std.StdLib._register
 
 

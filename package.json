@@ -50,7 +50,8 @@
     "setup": "node scripts/setup_local.mjs",
     "cadcoder:deploy": "node scripts/run_python.mjs .text2cad/venv -m modal deploy cadcoder/modal_app.py",
     "test:onshape-app": "node scripts/onshape_app_check.mjs",
-    "test:dataset-choice": "node scripts/dataset_choice_check.mjs"
+    "test:dataset-choice": "node scripts/dataset_choice_check.mjs",
+    "test:ops": "node scripts/plan_ops_check.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.105.3",

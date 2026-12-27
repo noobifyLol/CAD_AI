@@ -114,7 +114,7 @@ PLAN SHAPE:
 Unused fields in a step must be null. All coordinates/sizes are in INCHES: a number, or an arithmetic expression string over parameter names, e.g. "bodyRadius * 0.5", "-legSpacing / 2".
 
 OPERATIONS:
-- {"op":"sketch","id":"torsoSk","plane":"base","entities":[...]} — plane is "base", "offset:<expr>" (parallel plane raised by expr inches), "side:<expr>" (upright plane expr inches out to the +x side, facing +x: sketch x = base y, sketch y = height above the base; extrudes/lofts go further out along +x), "front:<expr>" (upright plane expr inches out to the front, facing -y: sketch x = base x, sketch y = height; extrudes go further out the front), or "vertical:<expr>" (perpendicular plane for handles).
+- {"op":"sketch","id":"torsoSk","plane":"base","entities":[...]} — plane is "base", "offset:<expr>" (parallel plane raised by expr inches), "side:<expr>" (upright plane expr inches out to the +x side, facing +x: sketch x = base y, sketch y = height above the base; extrudes/lofts go further out along +x), "front:<expr>" (upright plane expr inches out to the front, facing -y: sketch x = base x, sketch y = height; extrudes go further out the front), or "vertical:<expr>" (upright plane through the center facing +x, for handles and profiles: sketch x = base y, sketch y = height above expr). Every extrude goes one way only, out along the sketch plane's facing direction (up for base/offset).
   An upright, vertical or back plate, wall or rib (the standing leg of an L bracket, a back rest, a mounting wall) is sketched on a "side:" or "front:" plane as its outline (width x height) and extruded by its thickness: "offset:" only stacks a flat layer on top, so a 55 mm tall upright drawn there comes out 4 mm tall. Holes in that plate are circles in a sketch on the same plane.
   Anything that sticks out sideways (spouts, ducts, nozzles, outlets, arms, bosses on a wall) is sketched on a "side:" or "front:" plane and extruded/lofted outward; start it slightly inside the body it grows from (e.g. "side:outerRadius - wallThickness") so the pieces overlap and join. A loft sideways uses two "side:" sketches at different distances.
   Entities: {"type":"circle","id":"c1","center":[x,y],"radius":r} | {"type":"rectangle","id":"r1","corner1":[x1,y1],"corner2":[x2,y2]} | {"type":"polygon","id":"p1","center":[x,y],"firstVertex":[x,y],"sides":6} | {"type":"line","id":"l1","start":[x,y],"end":[x,y]} | {"type":"arc","id":"a1","start":..,"mid":..,"end":..} | {"type":"spline","id":"s1","points":[[x,y],...]}
@@ -123,11 +123,11 @@ OPERATIONS:
 - {"op":"loft","id":"tipBody","sketches":["baseSk","topSk"]} — each profile is its own sketch on its own plane, in order.
 - {"op":"sweep","id":"tubeBody","profileSketch":"profSk","pathSketch":"pathSk"} — path is an open wire on "base"; profile sketch should use a "vertical:0" plane.
 - {"op":"shell","id":"hollow1","target":"cupBody","value":"wallThickness","direction":"top"|"bottom"} — hollows the body, opening its top face ("top" or null: a cup, a bin) or its bottom face ("bottom": a cover, a housing or shroud open underneath, whose top can then take holes).
-- {"op":"fillet","id":"round1","target":"bracketBody","value":"filletRadius"} | {"op":"chamfer",...} — value is radius/width.
+- {"op":"fillet","id":"round1","target":"bracketBody","value":"filletRadius"} | {"op":"chamfer",...} — value is radius/width. Rounds every edge, so it must be under half the thinnest wall or plate. A fillet/chamfer with "corner" in its id or value ("cornerFillet", "cornerRadius") rounds only the upright corner edges of a plate or box.
 - {"op":"boolean_union","id":"join1","target":"torsoBody","tools":["armBody","headBody"]} — merge tools into target.
 - {"op":"boolean_subtract","id":"cut1","target":"plateBody","tools":["holeBody"]} — holes/pockets: extrude the cutting solid, then subtract it.
 - {"op":"circular_pattern","id":"spokes","target":"spokeBody","count":"spokeCount"} — rotates copies of target around the base plane's origin (0, 0) about its normal. count may be an integer parameter name. Only for features on a circle centered on that origin.
-- {"op":"linear_pattern","id":"fins","target":"finBody","count":"finCount","value":"finSpacing","direction":"x"|"y"} — value is the spacing.
+- {"op":"linear_pattern","id":"fins","target":"finBody","count":"finCount","value":"finSpacing","direction":"x"|"y"} — value is the spacing; count includes the original (count 4 = 4 in a row along +x or +y).
 
 DESIGN RULES:
 1. Named real-world objects must be decomposed into recognizable components (pen = barrel + tapered tip + clip; wheel = rim + hub + patterned spokes; table = top + legs), each as its own sketch+extrude/revolve/loft, unioned at the end. Never one stretched primitive.
@@ -637,15 +637,16 @@ export function compilePlanToFeatureScript(plan) {
       // 4 mm corner radius on a 5 mm plate was thrown out whole).
       const corners = `qParallelEdges(${edges}, skPlane.normal)`;
       const cornerOnly = /corner/i.test(`${step.id} ${step.value}`);
-      const blend = (query, indent) => step.op === "fillet"
+      // Each attempt has its own id: Onshape refuses an id that a failed attempt already used.
+      const blend = (query, indent, suffix = "") => step.op === "fillet"
         ? [
-          `${indent}opFillet(context, id + "${step.id}", {`,
+          `${indent}opFillet(context, id + "${step.id}${suffix}", {`,
           `${indent}    "entities" : ${query},`,
           `${indent}    "radius"   : ${expr(step.value)} * inch`,
           `${indent}});`,
         ]
         : [
-          `${indent}opChamfer(context, id + "${step.id}", {`,
+          `${indent}opChamfer(context, id + "${step.id}${suffix}", {`,
           `${indent}    "entities"    : ${query},`,
           `${indent}    "chamferType" : ChamferType.EQUAL_OFFSETS,`,
           `${indent}    "width"       : ${expr(step.value)} * inch`,
@@ -664,7 +665,7 @@ export function compilePlanToFeatureScript(plan) {
         // Too big for every edge: round the corners alone before giving up.
         body.push(`            try`);
         body.push(`            {`);
-        body.push(...blend(corners, "                "));
+        body.push(...blend(corners, "                ", "Corners"));
         body.push(`                reportFeatureInfo(context, id, "The ${step.op} \\"${step.id}\\" is too large for every edge at these dimensions, so only the corners were rounded.");`);
         body.push(`            }`);
         body.push(`            catch (error2)`);
