@@ -7562,13 +7562,40 @@ function requestedHoleCount(prompt) {
   return value >= 2 && value <= 64 ? value : null;
 }
 
+/**
+ * The design brief's "overall: W x D x H in", sorted, in inches. Also reads the labelled form the
+ * planner often writes ("overall: 0.30 in W × 0.30 in D × 7.00 in H"), which the size check used
+ * to miss entirely.
+ */
+export function briefOverallInches(brief) {
+  const size = String.raw`([\d.]+)\s*(?:in(?:ch(?:es)?)?\b)?\s*(?:\(?[WDHL]\)?(?![a-z]))?\s*`;
+  const m = String(brief || "").match(new RegExp(String.raw`overall\s*:?\s*` + size + "[x×]\\s*" + size + "[x×]\\s*" + size, "i"));
+  if (!m) return null;
+  const want = [m[1], m[2], m[3]].map(Number).sort((a, b) => a - b);
+  return want.every(value => value > 0) ? want : null;
+}
+
+/**
+ * True when a built part's proportions plainly differ from the brief's (a flat 0.9 mm hexagon
+ * offered as a 7 in pencil). Scale is ignored: only the shape of the bounding box counts.
+ */
+export function proportionsClash(brief, build) {
+  const want = briefOverallInches(brief);
+  const box = build?.metrics?.bbox_mm;
+  if (!want || !Array.isArray(box) || box.length !== 6) return false;
+  const got = [box[3] - box[0], box[4] - box[1], box[5] - box[2]].sort((a, b) => a - b);
+  if (!(got[2] > 0)) return false;
+  return [0, 1].some(k => {
+    const ratio = (got[k] / got[2]) / (want[k] / want[2]);
+    return ratio > 4 || ratio < 0.25;
+  });
+}
+
 /** The built size against the design brief's "overall: W x D x H in" (sorted, so orientation does not matter). */
 function sizeMismatchFeedback(brief, build) {
-  const m = String(brief || "").match(/overall\s*:?\s*([\d.]+)\s*(?:in(?:ch(?:es)?)?)?\s*[x×]\s*([\d.]+)\s*(?:in(?:ch(?:es)?)?)?\s*[x×]\s*([\d.]+)/i);
+  const want = briefOverallInches(brief);
   const box = build?.metrics?.bbox_mm;
-  if (!m || !Array.isArray(box) || box.length !== 6) return null;
-  const want = [m[1], m[2], m[3]].map(Number).sort((a, b) => a - b);
-  if (want.some(value => !(value > 0))) return null;
+  if (!want || !Array.isArray(box) || box.length !== 6) return null;
   const got = [box[3] - box[0], box[4] - box[1], box[5] - box[2]].map(value => value / 25.4).sort((a, b) => a - b);
   if (!want.some((value, k) => got[k] < value * 0.45 || got[k] > value * 2.2)) return null;
   const fmt = value => String(Math.round(value * 10) / 10);
@@ -8828,13 +8855,24 @@ export async function generateFeatureScript(prompt, options = {}) {
     const statedSizes = statedSizeCount;
     const detailedSpec = statedSizes >= 5 || String(prompt).split(/\s+/).length > 60;
     let planFallback = null;
-    if (ENABLE_PLAN_COMPILER && dims.shape !== "GEAR_SPUR" && (strongExampleMatch.length === 0 || detailedSpec)) {
+    const planFirst = ENABLE_PLAN_COMPILER && dims.shape !== "GEAR_SPUR" && (strongExampleMatch.length === 0 || detailedSpec);
+    if (planFirst) {
       const planResult = await generateViaPlanCompiler(prompt, dims, learningContext, requestId);
       if (planResult?.setAside) planFallback = planResult;
       else bestCandidate = planResult;
     }
     if (!bestCandidate) {
       bestCandidate = await runGenerateTestFixLoop(prompt, dims, learningContext, retrieval, requestId);
+      // An example that only shares a word ("a pencil" matched the Pencil Holder) sends the request
+      // to the detailed generator first. When nothing it wrote builds, the plan compiler gets a
+      // turn before the closest dataset shape (a flat 0.9 mm hexagon came back as the pencil).
+      if (!bestCandidate?.ok && !planFirst && ENABLE_PLAN_COMPILER && dims.shape !== "GEAR_SPUR") {
+        console.log("[AI] The detailed generator found nothing that builds; trying the plan compiler.");
+        reportProgress("Trying a step-by-step plan instead");
+        const planResult = await generateViaPlanCompiler(prompt, dims, learningContext, requestId).catch(() => null);
+        if (planResult?.setAside) planFallback = planResult;
+        else if (planResult?.ok) bestCandidate = planResult;
+      }
       // Also when the detailed generator's part falls apart and the plan's is one piece (a statue
       // came back in 4 loose pieces while the plan had built it whole with one buried detail).
       if (planFallback && (!bestCandidate?.ok || (bestCandidate.looseBodies && !planFallback.looseBodies))) {
@@ -9063,7 +9101,17 @@ export async function generateFeatureScript(prompt, options = {}) {
     if (shouldForceGuaranteedResult) {
       // Real CAD data before hand-written templates: the closest part from the downloaded
       // DeepCAD/Text2CAD dataset, already test-built by the local checkers.
-      const guaranteedResult = datasetChoice?.result || curatedFallback(prompt, dims) || (await datasetLibraryFallback(prompt)) || buildGuaranteedFeatureScript(prompt, dims, learningContext, retrieval);
+      // A "close" dataset pick whose proportions clash with the design brief is not offered (a
+      // flat 0.9 mm hexagon came back as "a 6 sided pencil" while the brief said 0.3 x 0.3 x 7 in).
+      let datasetBackup = datasetChoice?.result || null;
+      if (datasetBackup && datasetChoice.fit !== "exact" && dims.designBrief) {
+        const backupBuild = await localBuildFeatureScript(datasetBackup.code).catch(() => null);
+        if (proportionsClash(dims.designBrief, backupBuild)) {
+          console.log(`[AI] The closest dataset part "${datasetChoice.candidate.name.slice(0, 60)}" has the wrong proportions for this object; not using it.`);
+          datasetBackup = null;
+        }
+      }
+      const guaranteedResult = datasetBackup || curatedFallback(prompt, dims) || (await datasetLibraryFallback(prompt)) || buildGuaranteedFeatureScript(prompt, dims, learningContext, retrieval);
       if (guaranteedResult?.code) {
         selectedCode = guaranteedResult.code;
         selectedFeatureName = guaranteedResult.featureName || selectedFeatureName;

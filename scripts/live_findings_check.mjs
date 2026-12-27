@@ -4,7 +4,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { visibleStdNames } from './build_std_names.mjs';
 
-const { fixArrayJoins, flipMissedCutters, gearSizesFromPrompt, looksLikeEditRequest, missingSlantFeedback, namesSeveralParts, parseLenientJson, statedHeightFeedback, plainCuratedExample, countStatedSizes, statedOverallFeedback, scaleStandardPartToPrompt } = await import('../ai.js');
+const { fixArrayJoins, flipMissedCutters, gearSizesFromPrompt, looksLikeEditRequest, missingSlantFeedback, namesSeveralParts, parseLenientJson, statedHeightFeedback, plainCuratedExample, countStatedSizes, statedOverallFeedback, scaleStandardPartToPrompt, briefOverallInches, proportionsClash } = await import('../ai.js');
 const { autoFixCallKeys, autoFixRuntimeTypes, autoFixUnitAliases } = await import('../featureScriptGeometry.js');
 const { interpret, isLocalBuildAvailable, localBuildFeatureScript } = await import('../localBuild.js');
 const { resolveKitIds } = await import('../partKit.js');
@@ -219,6 +219,16 @@ export const discPart = defineFeature(function(context is Context, id is Id, def
   const scaled = await scaleStandardPartToPrompt(part, 'a pulley wheel 60 mm diameter with a 8 mm bore', fakeBuild);
   check('a 60 mm pulley scales the 250 mm part to 24 %', scaled?.scale === 24 && /\[10, 24, 1000\]/.test(scaled.code), JSON.stringify(scaled?.scale));
   check('no size in the prompt leaves the part alone', await scaleStandardPartToPrompt(part, 'a pulley', fakeBuild) === null);
+}
+
+// 2026-12-26: the brief said "overall: 0.30 in W × 0.30 in D × 7.00 in H" (labelled sizes the size
+// check could not read), and a flat 0.9 mm hexagon came back as "a 6 sided pencil".
+{
+  const brief = 'overall: 0.30 in W × 0.30 in D × 7.00 in H\nhex body: hexagonal prism';
+  check('a labelled brief size is read', JSON.stringify(briefOverallInches(brief)) === '[0.3,0.3,7]', JSON.stringify(briefOverallInches(brief)));
+  check('a plain brief size is still read', JSON.stringify(briefOverallInches('overall: 4 x 3 x 2 in')) === '[2,3,4]');
+  check('a flat hexagon is not a pencil', proportionsClash(brief, { metrics: { bbox_mm: [0, 0, 0, 50.8, 0.9, 45.2] } }) === true);
+  check('a long thin part fits a pencil brief at any scale', proportionsClash(brief, { metrics: { bbox_mm: [0, 0, 0, 8, 8, 180] } }) === false);
 }
 
 if (failures) { console.log(`\n${failures} LIVE FINDINGS CHECK(S) FAILED`); process.exit(1); }
