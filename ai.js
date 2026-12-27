@@ -7539,11 +7539,54 @@ export function statedHeightFeedback(prompt, build) {
     + "plane) or extruded upward from the base, not on a plane parallel to the base, where it just stacks on top.";
 }
 
+const SIZE_UNIT = String.raw`(mm|millimet(?:er|re)s?|cm|centimet(?:er|re)s?|in(?:ch(?:es)?)?\b|")`;
+const toMillimeters = (value, unit) => Number(value) * (/^c/i.test(unit) ? 10 : /^(in|")/i.test(unit) ? 25.4 : 1);
+
+/** "120 x 80 x 6 mm" -> [120, 80, 6] in mm (also "120mm x 80mm"); null when the prompt gives no such size. */
+export function statedOverallSize(prompt) {
+  const num = String.raw`(\d+(?:\.\d+)?)\s*(?:${SIZE_UNIT})?`;
+  const m = String(prompt || "").match(new RegExp(String.raw`\b${num}\s*[x×]\s*${num}(?:\s*[x×]\s*${num})?`, "i"));
+  if (!m) return null;
+  const pairs = [[m[1], m[2]], [m[3], m[4]], [m[5], m[6]]].filter(([value]) => value !== undefined);
+  const unit = pairs.map(([, u]) => u).filter(Boolean).pop();
+  if (!unit) return null;
+  const sizes = pairs.map(([value, u]) => toMillimeters(value, u || unit));
+  return sizes.every(value => value > 0) ? sizes : null;
+}
+
+/** Every size the prompt states; "120 x 80 x 6 mm" counts as three. */
+export function countStatedSizes(prompt) {
+  const text = String(prompt || "");
+  const unit = String.raw`\s*(?:mm|cm|in(?:ch(?:es)?)?\b|"|millimet)`;
+  const withUnit = (text.match(new RegExp(String.raw`\d+(?:\.\d+)?${unit}`, "gi")) || []).length;
+  // The bare numbers of "120 x 80 x 6 mm" (the 120 and the 80) share the last one's unit.
+  const bareInCross = (text.match(new RegExp(String.raw`\d+(?:\.\d+)?(?!\d|\.\d|${unit})(?=\s*[x×]\s*\d)`, "gi")) || []).length;
+  return withUnit + bareInCross;
+}
+
+/**
+ * The prompt's "W x D x H" against the built part (sorted, so the orientation does not matter).
+ * A part built with the worked example's default sizes instead of the asked ones is caught here.
+ */
+export function statedOverallFeedback(prompt, build) {
+  const want = statedOverallSize(prompt);
+  const box = build?.metrics?.bbox_mm;
+  if (!want || !Array.isArray(box) || box.length !== 6) return null;
+  const got = [box[3] - box[0], box[4] - box[1], box[5] - box[2]].sort((a, b) => b - a);
+  const sorted = [...want].sort((a, b) => b - a);
+  if (!sorted.some((value, k) => got[k] < value * 0.85 || got[k] > value * 1.18)) return null;
+  const fmt = value => String(Math.round(value * 10) / 10);
+  return `The request asks for ${want.map(fmt).join(" x ")} mm overall, but the part is ${got.slice(0, want.length).map(fmt).join(" x ")} mm. `
+    + "Set the parameter defaults to the requested sizes (convert mm to the dialog's units) instead of the worked example's sizes.";
+}
+
 function designIssueFeedback(prompt, strict, brief = "") {
   const build = strict.localBuild;
   if (!build || build.ok !== true) return null;
   const issues = [...(build.notes || [])];
-  const sizeIssue = sizeMismatchFeedback(brief, build);
+  const overallIssue = statedOverallFeedback(prompt, build);
+  if (overallIssue) issues.unshift(overallIssue);
+  const sizeIssue = overallIssue ? null : sizeMismatchFeedback(brief, build);
   if (sizeIssue) issues.push(sizeIssue);
   const heightIssue = statedHeightFeedback(prompt, build);
   if (heightIssue) issues.unshift(heightIssue);
@@ -8696,7 +8739,7 @@ export async function generateFeatureScript(prompt, options = {}) {
     // The AI picks from the datasets first. A short request ("a phone stand", "a coat hook")
     // that a dataset part fully matches gets it directly; otherwise the pick is kept as the
     // backup in place of keyword-matched fallbacks (a NEMA 17 bracket became a flat plate).
-    const statedSizeCount = (String(prompt).match(/\d+(?:\.\d+)?\s*(?:mm|cm|in(?:ch(?:es)?)?\b|"|millimet)/gi) || []).length;
+    const statedSizeCount = countStatedSizes(prompt);
     const datasetChoice = ENABLE_DATASET_CHOICE ? await aiDatasetChoice(prompt, dims, requestId) : null;
     if (datasetChoice?.fit === "exact" && statedSizeCount <= 2 && String(prompt).split(/\s+/).length <= 30) {
       console.log(`[AI] Using the AI's dataset pick: ${datasetChoice.candidate.name.slice(0, 80)}`);
@@ -8706,7 +8749,7 @@ export async function generateFeatureScript(prompt, options = {}) {
     // A long, fully dimensioned spec ("80mm housing, 2.5mm wall, six 3mm holes on a 50mm circle")
     // also goes to the plan first: at that prompt size the loop drops the worked example anyway
     // to fit the free-tier token limit, and the plan cannot have syntax errors.
-    const statedSizes = (String(prompt).match(/\d+(?:\.\d+)?\s*(?:mm|cm|in(?:ch(?:es)?)?\b|"|millimet)/gi) || []).length;
+    const statedSizes = statedSizeCount;
     const detailedSpec = statedSizes >= 5 || String(prompt).split(/\s+/).length > 60;
     let planFallback = null;
     if (ENABLE_PLAN_COMPILER && dims.shape !== "GEAR_SPUR" && (strongExampleMatch.length === 0 || detailedSpec)) {

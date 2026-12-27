@@ -545,6 +545,8 @@ export function compilePlanToFeatureScript(plan) {
   body.push("");
 
   const sketchPlaneVars = new Map(); // sketch step id -> plane var name
+  // body step id -> the direction it grew along: an extruded plate's corners run along it.
+  const bodyNormals = new Map();
   // Which ids a boolean result may be attributed to. Onshape may track a merged
   // body under the boolean's own id or under the surviving input's id depending on
   // the operation, so a reference to a boolean step resolves through both — a
@@ -594,6 +596,7 @@ export function compilePlanToFeatureScript(plan) {
       body.push(`            "endBound"  : BoundingType.BLIND,`);
       body.push(`            "endDepth"  : ${expr(step.value)} * inch`);
       body.push(`        });`);
+      bodyNormals.set(step.id, `${planeVar}.normal`);
       body.push("");
     } else if (step.op === "revolve") {
       body.push(`        opRevolve(context, id + "${step.id}", {`);
@@ -603,6 +606,7 @@ export function compilePlanToFeatureScript(plan) {
       body.push(`        });`);
       body.push("");
     } else if (step.op === "loft") {
+      bodyNormals.set(step.id, `${sketchPlaneVars.get(step.sketches[0]) || "skPlane"}.normal`);
       const profiles = step.sketches.map(ref => `qSketchRegion(id + "${ref}")`).join(", ");
       body.push(`        opLoft(context, id + "${step.id}", {`);
       body.push(`            "profileSubqueries" : [${profiles}]`);
@@ -635,7 +639,11 @@ export function compilePlanToFeatureScript(plan) {
       // The upright edges (along the base normal): a plate's or box's corners. A "corner radius"
       // rounds only those; rounding every edge also needs radius < half the thickness (a
       // 4 mm corner radius on a 5 mm plate was thrown out whole).
-      const corners = `qParallelEdges(${edges}, skPlane.normal)`;
+      // On a plate standing on a side: or front: plane that is the plate's own normal, not the
+      // base normal (there the base normal picked the long side edges, and a 5 mm corner radius
+      // on a 6 mm plate was skipped).
+      const grownAlong = aliasesOf(step.target).map(alias => bodyNormals.get(alias)).find(Boolean) || "skPlane.normal";
+      const corners = `qParallelEdges(${edges}, ${grownAlong})`;
       const cornerOnly = /corner/i.test(`${step.id} ${step.value}`);
       // Each attempt has its own id: Onshape refuses an id that a failed attempt already used.
       const blend = (query, indent, suffix = "") => step.op === "fillet"
