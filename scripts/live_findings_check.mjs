@@ -4,7 +4,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { visibleStdNames } from './build_std_names.mjs';
 
-const { fixArrayJoins, flipMissedCutters, gearSizesFromPrompt, looksLikeEditRequest, missingSlantFeedback, namesSeveralParts, parseLenientJson, statedHeightFeedback } = await import('../ai.js');
+const { fixArrayJoins, flipMissedCutters, gearSizesFromPrompt, looksLikeEditRequest, missingSlantFeedback, namesSeveralParts, parseLenientJson, statedHeightFeedback, plainCuratedExample, countStatedSizes, statedOverallFeedback } = await import('../ai.js');
 const { autoFixCallKeys, autoFixRuntimeTypes, autoFixUnitAliases } = await import('../featureScriptGeometry.js');
 const { interpret, isLocalBuildAvailable, localBuildFeatureScript } = await import('../localBuild.js');
 const { resolveKitIds } = await import('../partKit.js');
@@ -177,6 +177,15 @@ export const gap = defineFeature(function(context is Context, id is Id, definiti
 } else {
   console.log('SKIP build checks (.fsgen not installed: npm run setup)');
 }
+
+// 2026-12-26: "headphones" returned the Headphone Stand; "120 x 80 x 6 mm" counted as one size and
+// the plate came out at the worked example's 5 x 4 x 0.5 in.
+check('"headphones" is not the Headphone Stand', plainCuratedExample('headphones') === null);
+check('"a headphone stand" is still the Headphone Stand', plainCuratedExample('a headphone stand')?.title === 'Headphone Stand');
+check('"a speaker" is still the Speaker', plainCuratedExample('a speaker')?.title === 'Speaker');
+check('"120 x 80 x 6 mm" counts as three sizes', countStatedSizes('plate 120 x 80 x 6 mm, four 6 mm holes') === 4);
+check('a plate built at the example size is sent back', /asks for 120 x 80 x 6 mm/.test(statedOverallFeedback('plate 120 x 80 x 6 mm', { metrics: { bbox_mm: [0, 0, 0, 127, 101.6, 12.7] } }) || ''));
+check('a plate at the asked size passes', statedOverallFeedback('plate 120 x 80 x 6 mm', { metrics: { bbox_mm: [0, 0, 0, 120, 80, 6] } }) === null);
 
 if (failures) { console.log(`\n${failures} LIVE FINDINGS CHECK(S) FAILED`); process.exit(1); }
 console.log('\nALL LIVE FINDINGS CHECKS PASSED');

@@ -9,7 +9,7 @@ import { FEATURESCRIPT_PLAN_JSON_SCHEMA, buildPlanSystemPrompt, normalizePlan, v
 import { autoAlignSweepProfiles, autoFixBoundTriples, autoFixCallKeys, autoFixUnitAliases, autoCloseOpenProfiles, autoDeclareMissingParams, autoFilterInnerLoops, autoFixQueryFilters, autoFixRevolveAxisAlongNormal, autoFixRuntimeTypes, checkFeatureScriptGeometry } from "./featureScriptGeometry.js";
 import { localBuildFeatureScript } from "./localBuild.js";
 import { autoFixMixedUnits } from "./unitFixer.js";
-import { PART_KIT_PROMPT, appendAutoMerge, appendKeepLargest, autoCutOrphanCutters, autoFixCenterZ, autoFixKitTargets, ensurePartKit, guardFinishingOps, resolveKitIds, stripPartKit } from "./partKit.js";
+import { PART_KIT_PROMPT, appendAutoMerge, appendKeepLargest, autoCutOrphanCutters, autoFixCenterZ, autoFixKitTargets, ensurePartKit, guardFinishingOps, rewriteFSphere, resolveKitIds, stripPartKit } from "./partKit.js";
 import { datasetReferenceBlock } from "./datasetReferences.js";
 import { benchcadPart } from "./benchcadParts.js";
 import { headNoun, libraryInfo } from "./deepcadLibrary.js";
@@ -405,6 +405,10 @@ export function plainCuratedExample(prompt) {
     // The object asked for must be what the example IS: in its title or its first keywords.
     const head = [last, singular(last)].find(w => titleWords.includes(w) || keywords.slice(0, 3).includes(w));
     if (!head) continue;
+    // "headphones" is not a Headphone Stand: a word that only describes the example's object
+    // (not its last title word, not its first keyword) does not make it the thing asked for.
+    const objectWord = titleWords[titleWords.length - 1];
+    if (head !== objectWord && keywords[0] !== head && !asked.some(w => w === objectWord || singular(w) === objectWord)) continue;
     if (!asked.every(w => vocab.has(singular(w)) || vocab.has(w))) continue;
     const score = (titleWords.includes(head) ? 10 : 0) - Math.max(0, keywords.indexOf(head));
     if (!best || score > best.score) best = { example, score };
@@ -3606,7 +3610,7 @@ function sanitizeFeatureScript(rawCode, opts = {}) {
   const changes = [];
 
   // Code that calls the part kit (kitBox, kitCut, ...) gets the tested helper functions.
-  let code = ensurePartKit(_coreFeatureScriptSanitize(rawCode));
+  let code = ensurePartKit(rewriteFSphere(_coreFeatureScriptSanitize(rawCode)));
 
   function record(rule, before, after) {
     if (typeof before !== "string" || typeof after !== "string") return;
@@ -4720,7 +4724,7 @@ SOLIDS FROM SKETCHES (each creates a NEW body):
 - opLoft { "profileSubqueries" : [qSketchRegion(...), ...] }  (one solved sketch per profile, in order)
 PRIMITIVES (no sketch needed; 3D points are vectors with units, e.g. skPlane.origin + skPlane.normal * h):
 - fCuboid { "corner1", "corner2" }   fCylinder { "topCenter", "bottomCenter", "radius" }
-- fCone { "topCenter", "bottomCenter", "topRadius", "bottomRadius" }   fSphere { "center", "radius" }
+- fCone { "topCenter", "bottomCenter", "topRadius", "bottomRadius" }   a ball: kitSphere(...) (fSphere fails in Onshape: its center must be a vertex)
 3D WIRE: opFitSpline { "points" : [3D points] } then opSweep along qCreatedBy(id + "wire", EntityType.EDGE) for springs, hoses, bent pipes.
 MODIFY (keep querying the body by the id of the op that CREATED it):
 - opBoolean SUBTRACTION { "tools", "targets", "operationType" }; UNION { "tools" : qUnion([...all bodies]), "operationType" } (no "targets")
@@ -7729,7 +7733,8 @@ const MISSING_NAME_HINTS = {
   opCylinder: "Use kitCylinder(...) or fCylinder(context, id + \"c\", { \"bottomCenter\", \"topCenter\", \"radius\" }).",
   opBox: "Use kitBox(...) or fCuboid(context, id + \"b\", { \"corner1\", \"corner2\" }).",
   opCube: "Use kitBox(...) or fCuboid(context, id + \"b\", { \"corner1\", \"corner2\" }).",
-  opSphere: "Use fSphere(context, id + \"s\", { \"center\", \"radius\" }).",
+  opSphere: "Use kitSphere(context, id + \"ball\", skPlane, x, y, z, radius) (fSphere fails in Onshape).",
+  fSphere: "Use kitSphere(context, id + \"ball\", skPlane, x, y, z, radius): Onshape's fSphere needs a vertex Query as its center.",
   skPolygon: "Draw an outline with one skLineSegment per edge (or skRegularPolygon for a regular one).",
   skPolyline: "Draw an outline with one skLineSegment per edge.",
   skFillet: "Sketch fillets do not exist: round the solid's edges with opFillet after extruding.",

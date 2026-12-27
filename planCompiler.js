@@ -251,6 +251,12 @@ export function normalizePlan(plan) {
       // A length's lower bound of 0 (an offset or a fillet that may be "none") is not allowed
       // by Onshape; a small positive bound keeps the same default.
       if (fixed.kind === "length" && min <= 0 && def > 0) fixed.min = Math.min(0.001, def);
+      // A length defaulting to 0 ("no hole", "no fillet") cannot build a sketch or a fillet and
+      // failed every plan round (a statue's holeRadius and filletRadius): a small real size.
+      if (fixed.kind === "length" && def <= 0 && max > 0) {
+        fixed.default = Number((max / 10).toPrecision(3));
+        fixed.min = Number((fixed.default / 10).toPrecision(3));
+      }
       if (def < min && (fixed.kind !== "length" || def > 0)) fixed.min = fixed.kind === "integer" ? Math.floor(def) : def;
       if (def > max) fixed.max = fixed.kind === "integer" ? Math.ceil(def) : def;
     }

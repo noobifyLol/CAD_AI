@@ -1,6 +1,6 @@
 // Regression test for the part-kit repairs in partKit.js and the translation() rewrite:
 //   node scripts/kit_fix_check.mjs
-import { appendAutoMerge, appendKeepLargest, autoCutOrphanCutters, autoFixCenterZ, autoFixKitTargets, guardFinishingOps } from "../partKit.js";
+import { appendAutoMerge, appendKeepLargest, autoCutOrphanCutters, autoFixCenterZ, autoFixKitTargets, guardFinishingOps, rewriteFSphere, ensurePartKit } from "../partKit.js";
 import { autoFixBoundTriples, autoFixRuntimeTypes } from "../featureScriptGeometry.js";
 
 let failures = 0;
@@ -237,6 +237,13 @@ const orphan = autoCutOrphanCutters(withCutter);
 check("an unused cutter is cut from the part", orphan.cutters.join(",") === "backSlotRaw" && orphan.code.includes('qCreatedBy(id + "backSlotRaw", EntityType.BODY)'), true);
 check("a boss named after a hole is not a cutter", !orphan.cutters.includes("holeBoss"), true);
 check("a cutter that is used is left alone", autoCutOrphanCutters(withCutter + '\nkitCut(context, id + "c", id + "main", [id + "backSlotRaw"]);').cutters.length === 0, true);
+
+// 11) fSphere (fails in Onshape: its center must be a vertex) becomes the kit's revolved ball
+const sphereCall = '        var skPlane = plane(WORLD_ORIGIN, Z_DIRECTION);\n        fSphere(context, id + "head", { "center" : vector(0, 0, 2) * inch, "radius" : 0.5 * inch });';
+const rewritten = rewriteFSphere(sphereCall);
+check("fSphere becomes kitBallAt", rewritten.includes('kitBallAt(context, id + "head", skPlane, vector(0, 0, 2) * inch, 0.5 * inch)') && !rewritten.includes("fSphere"), true);
+check("the ball helper is added", ensurePartKit("import(path : \"onshape/std/geometry.fs\", version : \"2931.0\");\n" + rewritten).includes("function kitBallAt("), true);
+check("fSphere without skPlane in scope is left alone", rewriteFSphere('fSphere(context, id + "b", { "center" : c, "radius" : r });').includes("fSphere"), true);
 
 console.log(failures === 0 ? "\nALL KIT FIX CHECKS PASSED" : `\n${failures} CHECK(S) FAILED`);
 process.exit(failures === 0 ? 0 : 1);

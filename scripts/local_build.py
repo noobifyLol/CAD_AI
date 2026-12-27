@@ -378,6 +378,37 @@ def _register_with_extras(self):
 _std.StdLib._register = _register_with_extras
 
 
+def count_manifold_pieces(result):
+    """Pieces as Onshape counts them: solids that touch only along an edge or at a point stay
+    separate parts in Onshape (Parasolid), while OCC fuses them into one solid. Faces are joined
+    only across edges that exactly two faces share."""
+    from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE
+    from OCP.TopExp import TopExp
+    from OCP.collections import IndexedMap_TopoDS_Shape_TopTools_ShapeMapHasher as TopTools_IndexedMapOfShape
+    from OCP.collections import IndexedDataMap_TopoDS_Shape_List_TopoDS_Shape_TopTools_ShapeMapHasher as TopTools_IndexedDataMapOfShapeListOfShape
+
+    total = 0
+    for body in result.solids:
+        face_index = TopTools_IndexedMapOfShape()
+        TopExp.MapShapes_s(body.shape, TopAbs_FACE, face_index)
+        parent = list(range(face_index.Extent() + 1))
+
+        def find(i):
+            while parent[i] != i:
+                parent[i] = parent[parent[i]]
+                i = parent[i]
+            return i
+
+        faces_of = TopTools_IndexedDataMapOfShapeListOfShape()
+        TopExp.MapShapesAndAncestors_s(body.shape, TopAbs_EDGE, TopAbs_FACE, faces_of)
+        for k in range(1, faces_of.Extent() + 1):
+            ids = sorted({face_index.FindIndex(face) for face in faces_of.FindFromIndex(k)})
+            if len(ids) == 2:
+                parent[find(ids[0])] = find(ids[1])
+        total += len({find(i) for i in range(1, face_index.Extent() + 1)})
+    return total
+
+
 def count_cylinder_faces(result):
     from OCP.BRepAdaptor import BRepAdaptor_Surface
     from OCP.GeomAbs import GeomAbs_Cylinder
@@ -449,6 +480,14 @@ def build(source, name, png_dir=None):
             out["metrics"]["slanted_faces"] = count_slanted_faces(result)
         except Exception:
             pass
+        try:
+            pieces = count_manifold_pieces(result)
+            if pieces > (out["metrics"].get("bodies") or 0):
+                out["notes"].append(f"The part touches itself only along an edge or at a point, so Onshape keeps it as {pieces} separate "
+                                    "parts (pieces must share a face or overlap to join).")
+                out["metrics"]["bodies"] = pieces
+        except Exception as err:
+            out["metrics"]["pieces_error"] = str(err)
         try:
             # First, because it decides whether the part is usable at all.
             if has_sealed_cavity(result) and not any("closed shell with no opening" in note for note in out["notes"]):

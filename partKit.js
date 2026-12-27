@@ -5,7 +5,7 @@
  * units, pieces that never touch); with the kit a design is a list of blocks at x, y, z.
  *
  * The helper source is appended to any file that calls kitBox / kitCylinder / kitRod /
- * kitMerge / kitCut (ensurePartKit), right after the import line, so the file stays a
+ * kitSphere / kitMerge / kitCut (ensurePartKit), right after the import line, so the file stays a
  * normal self-contained Feature Studio script.
  */
 export const PART_KIT_SOURCE = `// ── Part kit ────────────────────────────────────────────────────────────────
@@ -60,6 +60,30 @@ function kitRod(context is Context, id is Id, skPlane is Plane, x1, y1, z1, x2, 
     });
 }
 
+// Ball centered at (centerX, centerY, centerZ): heads, knobs, finials, feet, joints. Onshape's
+// fSphere needs a vertex for its center, so the ball is a half-disc revolved about the up axis.
+function kitSphere(context is Context, id is Id, skPlane is Plane, centerX, centerY, centerZ, radius)
+{
+    kitBallAt(context, id, skPlane, kitPoint(skPlane, centerX, centerY, centerZ), radius);
+}
+
+// The same ball around a 3D point (fSphere calls are rewritten to this).
+function kitBallAt(context is Context, id is Id, skPlane is Plane, center is Vector, radius)
+{
+    var r = kitLen(radius);
+    var upright = plane(center, cross(skPlane.x, skPlane.normal), skPlane.x);
+    var ballSketch = newSketchOnPlane(context, id + "sk", { "sketchPlane" : upright });
+    skArc(ballSketch, "rim", { "start" : vector(0 * inch, -r), "mid" : vector(r, 0 * inch), "end" : vector(0 * inch, r) });
+    skLineSegment(ballSketch, "axis", { "start" : vector(0 * inch, r), "end" : vector(0 * inch, -r) });
+    skSolve(ballSketch);
+    opRevolve(context, id + "body", {
+        "entities" : qSketchRegion(id + "sk"),
+        "axis" : line(center, skPlane.normal),
+        "angleForward" : 2 * PI * radian
+    });
+    opDeleteBodies(context, id + "tidy", { "entities" : qCreatedBy(id + "sk", EntityType.BODY) });
+}
+
 // Joins pieces into one solid. Afterwards the solid is known by the FIRST id in the list.
 function kitMerge(context is Context, id is Id, partIds is array)
 {
@@ -97,6 +121,7 @@ their height is sizeZ, their depth is sizeY, the front faces -y and the back fac
 - kitBox(context, id + "name", skPlane, centerX, centerY, bottomZ, sizeX, sizeY, sizeZ);
 - kitCylinder(context, id + "name", skPlane, centerX, centerY, bottomZ, radius, height);      (upright)
 - kitRod(context, id + "name", skPlane, x1, y1, z1, x2, y2, z2, radius);      (round bar between two points, any direction)
+- kitSphere(context, id + "name", skPlane, centerX, centerY, centerZ, radius);      (ball: a head, knob, foot, joint; never fSphere)
 - kitMerge(context, id + "join", [id + "main", id + "other", ...]);      one solid, known afterwards as the FIRST id
 - kitCut(context, id + "cut", id + "main", [id + "holeA", id + "pocket", ...]);      removes the cutters from the target
 Method, like a machinist: 1) main body; 2) hollow it with kitCut if it is a container; 3) add pieces, each sunk at least 0.02 in into what it
@@ -370,7 +395,7 @@ const CUTTER_NAME = /(?:^|[a-z0-9])(?:cut|cutter|tool|hole|slot|pocket|vent|groo
  */
 export function autoCutOrphanCutters(source) {
   const text = String(source || "");
-  const made = [...text.matchAll(/\b(?:kitBox|kitCylinder|kitRod|fCylinder|fCuboid|opExtrude|opRevolve)\s*\(\s*context\s*,\s*id\s*\+\s*"(\w+)"/g)];
+  const made = [...text.matchAll(/\b(?:kitBox|kitCylinder|kitRod|kitSphere|kitBallAt|fCylinder|fCuboid|opExtrude|opRevolve)\s*\(\s*context\s*,\s*id\s*\+\s*"(\w+)"/g)];
   const orphans = [];
   for (const m of made) {
     const name = m[1];
@@ -398,7 +423,7 @@ export function autoCutOrphanCutters(source) {
   return { code: `${before}${before.endsWith("\n") ? "" : "\n"}${cut}${text.slice(bodyEnd)}`, cutters: orphans };
 }
 
-const KIT_CALL =/\bkit(?:Box|Cylinder|Rod|Merge|Cut|Point|Len)\s*\(/;
+const KIT_CALL =/\bkit(?:Box|Cylinder|Rod|Sphere|BallAt|Merge|Cut|Point|Len)\s*\(/;
 
 function closingParen(text, open) {
   let depth = 0;
@@ -526,6 +551,40 @@ function resolveKitNames(code) {
 }
 
 /** Appends the kit source (after the import line) to code that calls it; idempotent. */
+/** Splits "a, f(b, c), [d, e]" at its top-level commas. */
+function splitTopLevel(text) {
+  const parts = [];
+  let depth = 0, start = 0, quote = null;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (quote) { if (ch === quote && text[i - 1] !== "\\") quote = null; continue; }
+    if (ch === '"' || ch === "'") quote = ch;
+    else if ("([{".includes(ch)) depth++;
+    else if (")]}".includes(ch)) depth--;
+    else if (ch === "," && depth === 0) { parts.push(text.slice(start, i)); start = i + 1; }
+  }
+  parts.push(text.slice(start));
+  return parts.map(part => part.trim()).filter(Boolean);
+}
+
+/**
+ * fSphere(context, id + "head", { "center" : p, "radius" : r }) fails in Onshape (its center must
+ * be a vertex Query, and the AI always passes a point): rewritten to the kit's revolved ball.
+ */
+export function rewriteFSphere(code) {
+  const text = String(code || "");
+  if (!/\bfSphere\s*\(/.test(text) || !/\bskPlane\b/.test(text)) return text;
+  return text.replace(/\bfSphere\s*\(\s*context\s*,\s*([^,{}]+?)\s*,\s*\{([^{}]*(?:\([^()]*(?:\([^()]*\)[^()]*)*\)[^{}]*)*)\}\s*\)/g, (whole, idExpr, body) => {
+    const fields = {};
+    for (const entry of splitTopLevel(body)) {
+      const m = entry.match(/^"(\w+)"\s*:\s*([\s\S]+)$/);
+      if (m) fields[m[1]] = m[2].trim();
+    }
+    if (!fields.center || !fields.radius) return whole;
+    return `kitBallAt(context, ${idExpr}, skPlane, ${fields.center}, ${fields.radius})`;
+  });
+}
+
 export function ensurePartKit(code) {
   const text = String(code || "");
   if (!KIT_CALL.test(text) || /\bfunction\s+kitLen\s*\(/.test(text)) return text;
