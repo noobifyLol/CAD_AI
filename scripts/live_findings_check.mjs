@@ -4,7 +4,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { visibleStdNames } from './build_std_names.mjs';
 
-const { fixArrayJoins, flipMissedCutters, gearSizesFromPrompt, looksLikeEditRequest, missingSlantFeedback, namesSeveralParts, parseLenientJson, statedHeightFeedback, plainCuratedExample, countStatedSizes, statedOverallFeedback } = await import('../ai.js');
+const { fixArrayJoins, flipMissedCutters, gearSizesFromPrompt, looksLikeEditRequest, missingSlantFeedback, namesSeveralParts, parseLenientJson, statedHeightFeedback, plainCuratedExample, countStatedSizes, statedOverallFeedback, scaleStandardPartToPrompt } = await import('../ai.js');
 const { autoFixCallKeys, autoFixRuntimeTypes, autoFixUnitAliases } = await import('../featureScriptGeometry.js');
 const { interpret, isLocalBuildAvailable, localBuildFeatureScript } = await import('../localBuild.js');
 const { resolveKitIds } = await import('../partKit.js');
@@ -186,6 +186,40 @@ check('"a speaker" is still the Speaker', plainCuratedExample('a speaker')?.titl
 check('"120 x 80 x 6 mm" counts as three sizes', countStatedSizes('plate 120 x 80 x 6 mm, four 6 mm holes') === 4);
 check('a plate built at the example size is sent back', /asks for 120 x 80 x 6 mm/.test(statedOverallFeedback('plate 120 x 80 x 6 mm', { metrics: { bbox_mm: [0, 0, 0, 127, 101.6, 12.7] } }) || ''));
 check('a plate at the asked size passes', statedOverallFeedback('plate 120 x 80 x 6 mm', { metrics: { bbox_mm: [0, 0, 0, 120, 80, 6] } }) === null);
+
+// 2026-12-26: "an L bracket with 50 mm arms, 5 mm thick" put the 5 mm on the leg HEIGHT (the
+// example then refused to build) and ignored the 50 mm arms.
+{
+  const { applyPromptToExample } = await import('../promptDimensions.js');
+  const bracket = `isLength(definition.legLength, { (inch) : [0.5, 2.0, 12.0] } as LengthBoundSpec);
+isLength(definition.legHeight, { (inch) : [0.5, 2.0, 12.0] } as LengthBoundSpec);
+isLength(definition.legThickness, { (inch) : [0.05, 0.25, 1.0] } as LengthBoundSpec);
+isLength(definition.bracketWidth, { (inch) : [0.25, 1.5, 12.0] } as LengthBoundSpec);`;
+  const applied = Object.fromEntries(applyPromptToExample(bracket, 'an L bracket with 50 mm arms, 5 mm thick, two 5 mm holes on each arm').applied.map(a => [a.name, a.value]));
+  check('"5 mm thick" is the leg thickness', Math.abs(applied.legThickness - 0.1969) < 1e-3, JSON.stringify(applied));
+  check('"50 mm arms" sets both legs', Math.abs(applied.legLength - 1.969) < 1e-3 && Math.abs(applied.legHeight - 1.969) < 1e-3, JSON.stringify(applied));
+}
+
+// 2026-12-26: "a pulley wheel 60 mm diameter" returned the BenchCAD pulley at its original 250 mm.
+{
+  const part = `FeatureScript 2931;
+import(path : "onshape/std/geometry.fs", version : "2931.0");
+annotation { "Feature Type Name" : "Disc" }
+export const discPart = defineFeature(function(context is Context, id is Id, definition is map)
+    precondition
+    {
+        annotation { "Name" : "Scale (%)" }
+        isInteger(definition.scale, { (unitless) : [10, 100, 1000] } as IntegerBoundSpec);
+    }
+    {
+        var u = definition.scale / 100 * millimeter;
+        fCylinder(context, id + "disc", { "topCenter" : vector(0, 0, 10) * u, "bottomCenter" : vector(0, 0, 0) * u, "radius" : 125 * u });
+    });`;
+  const fakeBuild = { ok: true, metrics: { bbox_mm: [-125, -125, 0, 125, 125, 10] } };
+  const scaled = await scaleStandardPartToPrompt(part, 'a pulley wheel 60 mm diameter with a 8 mm bore', fakeBuild);
+  check('a 60 mm pulley scales the 250 mm part to 24 %', scaled?.scale === 24 && /\[10, 24, 1000\]/.test(scaled.code), JSON.stringify(scaled?.scale));
+  check('no size in the prompt leaves the part alone', await scaleStandardPartToPrompt(part, 'a pulley', fakeBuild) === null);
+}
 
 if (failures) { console.log(`\n${failures} LIVE FINDINGS CHECK(S) FAILED`); process.exit(1); }
 console.log('\nALL LIVE FINDINGS CHECKS PASSED');

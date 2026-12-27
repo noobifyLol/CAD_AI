@@ -6832,6 +6832,34 @@ async function aiDatasetChoice(prompt, dims, requestId) {
   return result ? { ...choice, result } : null;
 }
 
+/**
+ * A standard part's only dialog size is "Scale (%)". When the prompt states the part's main size
+ * ("a pulley wheel 60 mm diameter"), set the scale so the part's largest size matches it (a 60 mm
+ * pulley came back at the BenchCAD original's 250 mm). Proportions stay the original's.
+ * Returns { code, scale, note } or null when the prompt gives no main size.
+ */
+export async function scaleStandardPartToPrompt(code, prompt, build = null) {
+  if (!/isInteger\(definition\.scale,\s*\{\s*\(unitless\)\s*:\s*\[\s*10\s*,\s*100\s*,\s*1000\s*\]/.test(code)) return null;
+  const parsed = parsePromptMeasurements(prompt);
+  const main = [
+    ...(parsed.triple || []),
+    ...parsed.lengths.filter(l => /^(diameter|radius|length|width|height|depth|cube|acrossFlats)$/.test(l.role))
+      .map(l => (l.role === "radius" ? 2 * l.inches : l.inches)),
+  ];
+  if (!main.length) return null;
+  const askedMm = Math.max(...main) * 25.4;
+  const built = build || await localBuildFeatureScript(code);
+  const box = built?.metrics?.bbox_mm;
+  if (!built?.ok || !box) return null;
+  const largestMm = Math.max(box[3] - box[0], box[4] - box[1], box[5] - box[2]);
+  if (!(largestMm > 0)) return null;
+  const scale = Math.max(10, Math.min(1000, Math.round(100 * askedMm / largestMm)));
+  if (scale === 100) return null;
+  const scaled = code.replace(/(isInteger\(definition\.scale,\s*\{\s*\(unitless\)\s*:\s*\[\s*10\s*,\s*)100(\s*,\s*1000\s*\])/, `$1${scale}$2`);
+  const sizeText = Number((askedMm).toPrecision(3));
+  return { code: scaled, scale, note: `Scaled to ${scale} % so its largest size is about ${sizeText} mm as asked; the other sizes keep the original's proportions. Change "Scale (%)" in the feature dialog.` };
+}
+
 async function buildDatasetChoice(prompt, { candidate, fit, reason }, dims = {}) {
   const { source, ref } = candidate;
   let code;
@@ -6854,6 +6882,8 @@ async function buildDatasetChoice(prompt, { candidate, fit, reason }, dims = {})
       code = ref.code;
       featureLabel = ref.label;
       note = 'Sizes are millimeters; change "Scale (%)" in the feature dialog.';
+      const scaled = await scaleStandardPartToPrompt(code, prompt);
+      if (scaled) ({ code, note } = scaled);
     }
     const build = await localBuildFeatureScript(code);
     if (build.ok === false) return null;
@@ -8717,15 +8747,16 @@ export async function generateFeatureScript(prompt, options = {}) {
     console.log(`[AI] Standard part: ${standardPart.family} (${standardPart.variant})`);
     reportProgress(`Found the exact standard part: ${standardPart.label}`);
     const featureName = standardPart.code.match(/export const (\w+)/)?.[1] || "standardPart";
+    const scaledPart = await scaleStandardPartToPrompt(standardPart.code, prompt).catch(() => null);
     return {
-      code: standardPart.code,
+      code: scaledPart?.code || standardPart.code,
       featureName,
       featureLabel: standardPart.label,
       thinking: `"${prompt}" names a standard ${standardPart.label.toLowerCase()}, so the verified ${standardPart.label} from the ${standardPart.source === "ai-cad" ? "ai-cad example projects" : "BenchCAD part set"} was returned${standardPart.what ? ` (${standardPart.what})` : ""}: converted from its CadQuery program and checked against the original's volume and size. Describe sizes or features (for example "with 6 bolt holes" or "80 mm wide") to have the AI build a custom one instead.`,
       dims: { shape: "STANDARD_PART", featureName, featureLabel: standardPart.label, confidence: "HIGH" },
       generationMode: "benchcad_part",
       completionLevel: "full",
-      warnings: [`Exact standard part: ${standardPart.label}${standardPart.standard ? ` (${standardPart.standard})` : ""} from the ${standardPart.source === "ai-cad" ? "ai-cad example projects (Apache-2.0)" : "BenchCAD set"}, checked against its original. Sizes are millimeters; change "Scale (%)" in the feature dialog, or describe the sizes you need and ask again for a custom one.`],
+      warnings: [`Exact standard part: ${standardPart.label}${standardPart.standard ? ` (${standardPart.standard})` : ""} from the ${standardPart.source === "ai-cad" ? "ai-cad example projects (Apache-2.0)" : "BenchCAD set"}, checked against its original. Sizes are millimeters; change "Scale (%)" in the feature dialog, or describe the sizes you need and ask again for a custom one.`, ...(scaledPart ? [scaledPart.note] : [])],
       omissions: [],
       orchestration: { status: "completed", completionLevel: "full", failedPass: null, passes: { fallback: { used: `benchcad:${standardPart.family}` } }, warnings: [], omissions: [] },
     };

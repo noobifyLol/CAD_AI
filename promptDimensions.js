@@ -41,6 +41,7 @@ const ROLE_WORDS = [
   { role: "cube", pattern: /^\s*(?:-|\s)?(?:sided\s+)?cubes?\b/i },
   { role: "wall", pattern: /\bwalls?\b/i },
   { role: "thickness", pattern: /\bthick(ness)?\b/i },
+  { role: "legs", pattern: /^\s*(?:long\s+)?(?:arms?|legs?|flanges?)\b/i },
   { role: "height", pattern: /\b(tall|high|height)\b/i },
   { role: "length", pattern: /\b(long|length)\b/i },
   { role: "width", pattern: /\b(wide|width)\b/i },
@@ -220,8 +221,15 @@ export function applyPromptToExample(code, prompt) {
     } else if (role === "wall") {
       set(pickParam(params, used, { include: /wall/i }), inches);
     } else if (role === "thickness") {
+      // An L bracket's "5 mm thick" is its leg thickness, not its leg height.
       set(pickParam(params, used, { include: /thickness/i, exclude: /wall|fin|leg|handle/i }) ||
+        pickParam(params, used, { include: /thickness/i, exclude: /wall|fin|handle/i }) ||
         pickParam(params, used, { include: /thickness|depth|height/i, exclude: /fin|handle/i }), inches);
+    } else if (role === "legs") {
+      // "50 mm arms": every arm or leg length of a bracket, else the main length.
+      const legs = params.filter(p => p.kind === "length" && !used.has(p.name) && /(leg|arm|flange)\w*(length|height)|(length|height)\w*(leg|arm|flange)/i.test(p.name));
+      if (legs.length) legs.forEach((param, i) => set(param, inches, i === 0));
+      else set(pickParam(params, used, { include: /length/i, exclude: DETAIL_PARAM }), inches, true);
     } else if (role === "height") {
       set(pickParam(params, used, { include: /height/i, exclude: DETAIL_PARAM }) ||
         pickParam(params, used, { include: /length/i, exclude: DETAIL_PARAM }) ||
