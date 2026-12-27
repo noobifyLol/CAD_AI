@@ -245,5 +245,9 @@ check("fSphere becomes kitBallAt", rewritten.includes('kitBallAt(context, id + "
 check("the ball helper is added", ensurePartKit("import(path : \"onshape/std/geometry.fs\", version : \"2931.0\");\n" + rewritten).includes("function kitBallAt("), true);
 check("fSphere without skPlane in scope is left alone", rewriteFSphere('fSphere(context, id + "b", { "center" : c, "radius" : r });').includes("fSphere"), true);
 
+// 12) a center height kept in a variable first is moved to the bottom (a statue's torso floated)
+const viaVar = '        var torsoZ = definition.baseThickness + definition.pedestalHeight + definition.torsoHeight / 2;\n        kitCylinder(context, id + "torso", skPlane, 0, 0, torsoZ, definition.torsoRadius, definition.torsoHeight);';
+check("a center height in a variable becomes the bottom", autoFixCenterZ(viaVar).code.includes('kitCylinder(context, id + "torso", skPlane, 0, 0, (definition.baseThickness + definition.pedestalHeight), definition.torsoRadius, definition.torsoHeight)'), true);
+
 console.log(failures === 0 ? "\nALL KIT FIX CHECKS PASSED" : `\n${failures} CHECK(S) FAILED`);
 process.exit(failures === 0 ? 0 : 1);

@@ -366,12 +366,21 @@ export function autoFixCenterZ(source) {
     const z = squash(args[5]);
     if (!height || !/^[\w.()*]+$/.test(height)) continue;
     const half = [`${height}/2`, `(${height})/2`, `${height}*0.5`, `0.5*${height}`, `${height}/2.0`];
-    let bottom = null;
-    if (half.includes(z)) bottom = "0";
-    else {
+    const withoutHalf = (squashed, raw) => {
+      if (half.includes(squashed)) return "0";
       for (const h of half) {
-        if (z.endsWith(`+${h}`) && z.length > h.length + 1) { bottom = args[5].trim().replace(new RegExp(`\\s*\\+\\s*${h.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").split("").join("\\s*")}\\s*$`), ""); break; }
+        if (squashed.endsWith(`+${h}`) && squashed.length > h.length + 1) return raw.trim().replace(new RegExp(`\\s*\\+\\s*${h.split("").map(ch => ch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("\\s*")}\\s*$`), "");
       }
+      return null;
+    };
+    let bottom = withoutHalf(z, args[5]);
+    // The center kept in a variable first: var torsoZ = top + torsoHeight / 2; kitCylinder(..., torsoZ, r, torsoHeight)
+    // (a statue's torso floated half its height above the pedestal and swallowed the head).
+    if (bottom === null && /^\w+$/.test(z)) {
+      const defs = [...text.slice(0, match.index).matchAll(new RegExp(`\\bvar\\s+${z}\\s*=\\s*([^;]+);`, "g"))];
+      const def = defs[defs.length - 1];
+      const fromVar = def && withoutHalf(squash(def[1]), def[1]);
+      if (fromVar !== null && fromVar !== undefined) bottom = fromVar === "0" ? "0" : `(${fromVar})`;
     }
     if (bottom === null || squash(bottom) === z) continue;
     const next = [...args];

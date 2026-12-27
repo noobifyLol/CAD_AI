@@ -7475,7 +7475,34 @@ export function validateFeatureScriptStrict(code, opts = {}) {
 // (6 faces or fewer, from the simulator) does not look like the object. Requests for basic
 // shapes (washer, spacer, plate, ...) or "simple" ones are exempt.
 const BASIC_SHAPE_WORDS = /\b(cylinders?|discs?|disks?|rings?|washers?|spacers?|tubes?|pipes?|rods?|shafts?|plates?|blocks?|cubes?|boxe?s?|spheres?|balls?|cones?|bushings?|sleeves?|pins?|dowels?|coins?|pucks?|slabs?|bars?|beams?|torus|donuts?|coasters?|tiles?|primitive|simple|basic|plain|blank)\b/i;
+/**
+ * How much a part is made of: solids it creates and the sketch entities that shape them (part
+ * kit helpers count as solids; their own sketches are not counted).
+ */
+export function partStructure(code) {
+  const text = stripPartKit(String(code || "")).replace(/\/\/[^\n]*/g, "");
+  const solids = (text.match(/\b(?:opExtrude|opRevolve|opLoft|opSweep|opThicken|fCylinder|fCuboid|fCone|fSphere|kitBox|kitCylinder|kitRod|kitSphere|kitBallAt)\s*\(/g) || []).length;
+  const entities = (text.match(/\bsk(?:Circle|Rectangle|LineSegment|Arc|FitSpline|RegularPolygon|Ellipse|EllipticalArc)\s*\(/g) || []).length;
+  // Holes, inner outlines, shells, patterns, repeated features, lofts and sweeps are detail too.
+  // (An inner outline needs a second entity: the plan compiler asks for inner loops on every sketch.)
+  const innerLoops = entities >= 2 ? (text.match(/qSketchRegion\s*\([^;]*,\s*true\s*\)/g) || []).length : 0;
+  const details = innerLoops + (text.match(/BooleanOperationType\.SUBTRACTION|\bkitCut\s*\(|\bopShell\s*\(|\bopPattern\s*\(|\bfor\s*\(|\bopLoft\s*\(|\bopSweep\s*\(/g) || []).length;
+  return { solids, entities, details };
+}
+
 function tooSimpleFeedback(prompt, strict) {
+  // A named object made of one solid from a plain outline (a "statue" that was a box with
+  // rounded edges: its fillets gave it 26 faces, so the face count below let it through).
+  if (!BASIC_SHAPE_WORDS.test(prompt) && strict.localBuild?.ok === true) {
+    const { solids, entities, details } = partStructure(strict.code);
+    if (solids <= 1 && entities <= 2 && details === 0) {
+      const object = String(prompt).trim().slice(0, 80);
+      return `The part built, but it is one plain extruded or revolved outline, which does not look like "${object}". `
+        + "Model what a real one looks like: decide its 3 to 6 recognizable components with realistic proportions "
+        + "(for a figure or statue: pedestal, body, head, arms; for a product: body, openings, buttons, feet, handles), "
+        + "build each one as its own solid, place each overlapping what it attaches to, and join them with one boolean union.";
+    }
+  }
   const parts = strict.simulatorCheck?.parts;
   if (!Array.isArray(parts) || !parts.length) return null;
   const faces = parts.reduce((sum, part) => sum + (Number(part.faces) || 0), 0);
@@ -8016,12 +8043,25 @@ async function generateViaPlanCompiler(prompt, dims, learningContext, requestId)
   let feedback = null;
   let setAside = null; // a built plan with a problem, kept in case nothing better comes
   let incomplete = null; // a verified plan that leaves out parts the request names
+  // A short request names an object, not its parts ("a statue" was planned as a box with four
+  // holes): the design brief lists what a real one is made of. A detailed spec already does.
+  if (!dims.designBrief && wantsDesignBrief(prompt) && countStatedSizes(prompt) < 3) {
+    if (dims.datasetRefs === undefined) {
+      try { dims.datasetRefs = datasetReferenceBlock(prompt); } catch { dims.datasetRefs = ""; }
+    }
+    reportProgress("Planning the design: components, sizes and how they attach");
+    dims.designBrief = await buildDesignBrief(prompt, requestId, dims.datasetRefs);
+  }
   for (let attempt = 0; attempt < MAX_PLAN_ATTEMPTS; attempt += 1) {
     try {
       const userLines = [
         `USER REQUEST: ${prompt}`,
         `DIMENSIONS (use as parameter defaults where relevant): ${summarizeDimsForPrompt(dims)}`,
       ];
+      if (dims.designBrief) {
+        userLines.push("DESIGN BRIEF (what a real one is made of; build EVERY component as its own steps, at these sizes and positions, joined into one part):");
+        userLines.push(dims.designBrief);
+      }
       if (feedback?.length) {
         userLines.push("PREVIOUS PLAN ERRORS — fix ALL of these in the new plan:");
         for (const issue of feedback.slice(0, 10)) userLines.push(`- ${issue.message}`);
@@ -8089,7 +8129,7 @@ async function generateViaPlanCompiler(prompt, dims, learningContext, requestId)
       // bare shape send the request on to the detailed generator. The built plan is kept as a
       // fallback (shown with a "check this part" note) in case that does no better.
       const loose = strict.ok ? looseBodiesFeedback(prompt, strict) : null;
-      const planProblem = strict.ok && (loose || designIssueFeedback(prompt, strict) || tooSimpleFeedback(prompt, strict));
+      const planProblem = strict.ok && (loose || designIssueFeedback(prompt, strict, dims.designBrief || "") || tooSimpleFeedback(prompt, strict));
       if (planProblem) {
         console.log(`[AI] Plan compiler result set aside: ${String(planProblem).slice(0, 120)}`);
         setAside = {
