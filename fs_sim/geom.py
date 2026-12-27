@@ -569,6 +569,34 @@ class QueryEngine:
                 out.append(ref)
         return out
 
+    def q_PARALLEL_EDGES(self, d):
+        # qParallelEdges(queryToFilter, direction | edges): straight edges along a direction.
+        def line_direction(ref):
+            curve = BRepAdaptor_Curve(ref.shape)
+            if curve.GetType() != GeomAbs_Line:
+                return None
+            v = curve.Line().Direction()
+            return np.array([v.X(), v.Y(), v.Z()])
+
+        if "queryToFilter" not in d:
+            raise SimulatorGap("qParallelEdges(referenceEdges)")
+        if "direction" in d:
+            wanted = [self.conv.vec(d["direction"], 3, "qParallelEdges direction")]
+        else:
+            wanted = [v for v in (line_direction(r) for r in self.eval(d["edges"]) if r.kind == "EDGE") if v is not None]
+        wanted = [w / np.linalg.norm(w) for w in wanted if np.linalg.norm(w) > 1e-12]
+        out = []
+        for ref in self.eval(d["queryToFilter"]):
+            if ref.kind != "EDGE":
+                continue
+            # A cylinder's seam (OCC has one, Onshape's kernel does not) touches a single face.
+            if edge_face_count(ref.body.shape, ref.shape) != 2:
+                continue
+            v = line_direction(ref)
+            if v is not None and any(abs(abs(float(v @ w)) - 1.0) < 1e-6 for w in wanted):
+                out.append(ref)
+        return out
+
     def q_GEOMETRY(self, d):
         want = d["geometryType"].name
         return [r for r in self.eval(d["subquery"]) if geometry_type(r) == want]

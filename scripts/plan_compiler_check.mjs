@@ -218,6 +218,37 @@ if (blower.ok && isLocalBuildAvailable()) {
   }
 }
 
+// Placed on Front or Right: sketches on raised planes keep the base sketch's x direction (a
+// mounting plate's corner holes, sketched on its top face, were turned 90 degrees off the plate),
+// and a "corner radius" rounds only the upright corners (rounding every edge of a 5 mm plate with
+// a 4 mm radius threw the fillet out whole).
+{
+  const e = { center: null, radius: null, corner1: null, corner2: null, firstVertex: null, sides: null, start: null, mid: null, end: null, points: null };
+  const plan = {
+    featureName: "cornerPlate", featureLabel: "Corner Plate", reasoning: "regression",
+    parameters: [
+      { name: "plateThickness", label: "Plate Thickness", kind: "length", min: 0.05, default: 0.197, max: 1 },
+      { name: "cornerRadius", label: "Corner Radius", kind: "length", min: 0.01, default: 0.158, max: 1 },
+    ],
+    steps: [
+      { ...nullStep, op: "sketch", id: "plateSk", plane: "base", entities: [{ ...e, type: "rectangle", id: "plate", corner1: [-2, -1], corner2: [2, 1] }] },
+      { ...nullStep, op: "extrude", id: "plateBody", sketch: "plateSk", value: "plateThickness" },
+      { ...nullStep, op: "sketch", id: "holeSk", plane: "offset:0 - 0.05", entities: [{ ...e, type: "circle", id: "h1", center: [1.6, 0.6], radius: 0.1 }] },
+      { ...nullStep, op: "sketch", id: "earSk", plane: "vertical:0", entities: [{ ...e, type: "circle", id: "ear", center: [0, 0.1], radius: 0.05 }] },
+      { ...nullStep, op: "extrude", id: "holeTools", sketch: "holeSk", value: "plateThickness + 0.1" },
+      { ...nullStep, op: "boolean_subtract", id: "cutHoles", target: "plateBody", tools: ["holeTools"] },
+      { ...nullStep, op: "fillet", id: "plateFillet", target: "plateBody", value: "cornerRadius" },
+    ],
+  };
+  const code = compilePlanToFeatureScript(plan).code || "";
+  const twoArgPlanes = (code.match(/= plane\([^;]*\);/g) || []).filter(line => !/WORLD_ORIGIN/.test(line) && line.split(",").length < 3);
+  const checks = [
+    ["raised and vertical planes give an x direction", twoArgPlanes.length === 0 && /var pl_holeSk = plane\([^;]*, skPlane\.normal, skPlane\.x\);/.test(code) && /var pl_earSk = plane\([^;]*, skPlane\.x, cross\(skPlane\.normal, skPlane\.x\)\);/.test(code)],
+    ["a corner radius rounds the upright corners", /opFillet\([^;]*qParallelEdges\([^;]*skPlane\.normal\)/.test(code)],
+  ];
+  for (const [name, ok] of checks) console.log(ok ? `PASS ${name}` : (failures += 1, `FAIL ${name}`));
+}
+
 // Real Onshape compile check
 if (isOnshapeConfigured()) {
   for (const [name, code] of Object.entries(compiledById)) {

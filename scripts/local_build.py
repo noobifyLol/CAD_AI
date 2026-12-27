@@ -193,6 +193,38 @@ def _edge_topology_filter(query, topology):
     return _std.QFilter(_std.need_query(query, "qEdgeTopologyFilter", "queryToFilter"), keep)
 
 
+# qParallelEdges(query, direction): the straight edges along a direction (a plate's corner edges
+# for a corner fillet). Edges are compared with the direction, either way round.
+def _parallel_edges(query, direction):
+    from fsgen.fslite.values import as_dir3
+    want = as_dir3(direction, "qParallelEdges direction")
+
+    def keep(_ctx, entity):
+        if entity.kind != "EDGE":
+            return False
+        d = _G.edge_direction(entity.shape)
+        if d is None or abs(abs(float(d @ want)) - 1.0) >= 1e-6:
+            return False
+        # A cylinder's seam (OCC has one, Onshape's kernel does not) touches a single face.
+        if entity.body is None:
+            return False
+        from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE
+        from OCP.TopExp import TopExp
+        from OCP.collections import IndexedDataMap_TopoDS_Shape_List_TopoDS_Shape_TopTools_ShapeMapHasher as TopTools_IndexedDataMapOfShapeListOfShape
+        faces_of = TopTools_IndexedDataMapOfShapeListOfShape()
+        TopExp.MapShapesAndAncestors_s(entity.body.shape, TopAbs_EDGE, TopAbs_FACE, faces_of)
+        index = faces_of.FindIndex(entity.shape)
+        if not index:
+            return False
+        unique = []
+        for face in faces_of.FindFromIndex(index):
+            if not any(face.IsSame(u) for u in unique):
+                unique.append(face)
+        return len(unique) == 2
+
+    return _std.QFilter(_std.need_query(query, "qParallelEdges", "queryToFilter"), keep)
+
+
 _original_register = _std.StdLib._register
 
 
@@ -219,6 +251,7 @@ def _register_with_extras(self):
 
     self.b["skFitSpline"] = _std.Builtin("skFitSpline", sk_fit_spline)
     self.b["qEdgeTopologyFilter"] = _std.Builtin("qEdgeTopologyFilter", _edge_topology_filter)
+    self.b["qParallelEdges"] = _std.Builtin("qParallelEdges", _parallel_edges)
 
     original_shell = self.b["opShell"]
 

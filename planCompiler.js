@@ -496,10 +496,15 @@ function planeExprFor(step, paramNames, revolveProfile = false) {
       declaration: `        var ${varName} = plane(skPlane.origin + cross(skPlane.x, skPlane.normal) * (${offset} * inch), cross(skPlane.x, skPlane.normal), skPlane.x);\n`,
     };
   }
-  const normal = planeMatch[1] === "vertical" ? "skPlane.x" : "skPlane.normal";
+  // The x direction is always given: plane(origin, normal) picks its own, which matches the
+  // base sketch on Top but is turned 90 degrees on Front or Right (a plate's corner holes,
+  // sketched on its top face, landed off the plate when it was placed on Front).
+  const [normal, xDirection] = planeMatch[1] === "vertical"
+    ? ["skPlane.x", "cross(skPlane.normal, skPlane.x)"]
+    : ["skPlane.normal", "skPlane.x"];
   return {
     varName,
-    declaration: `        var ${varName} = plane(skPlane.origin + skPlane.normal * (${offset} * inch), ${normal});\n`,
+    declaration: `        var ${varName} = plane(skPlane.origin + skPlane.normal * (${offset} * inch), ${normal}, ${xDirection});\n`,
   };
 }
 
@@ -627,24 +632,46 @@ export function compilePlanToFeatureScript(plan) {
       // Edge rounding is cosmetic: if the radius is too big for some edges at the
       // user's dimensions, keep the part and show a warning instead of failing.
       const edges = `qEdgeTopologyFilter(qOwnedByBody(${bodyQuery(step.target)}, EntityType.EDGE), EdgeTopology.TWO_SIDED)`;
+      // The upright edges (along the base normal): a plate's or box's corners. A "corner radius"
+      // rounds only those; rounding every edge also needs radius < half the thickness (a
+      // 4 mm corner radius on a 5 mm plate was thrown out whole).
+      const corners = `qParallelEdges(${edges}, skPlane.normal)`;
+      const cornerOnly = /corner/i.test(`${step.id} ${step.value}`);
+      const blend = (query, indent) => step.op === "fillet"
+        ? [
+          `${indent}opFillet(context, id + "${step.id}", {`,
+          `${indent}    "entities" : ${query},`,
+          `${indent}    "radius"   : ${expr(step.value)} * inch`,
+          `${indent}});`,
+        ]
+        : [
+          `${indent}opChamfer(context, id + "${step.id}", {`,
+          `${indent}    "entities"    : ${query},`,
+          `${indent}    "chamferType" : ChamferType.EQUAL_OFFSETS,`,
+          `${indent}    "width"       : ${expr(step.value)} * inch`,
+          `${indent}});`,
+        ];
+      const skipped = `reportFeatureWarning(context, id, "The ${step.op} \\"${step.id}\\" was skipped: it is too large for this part's edges at these dimensions.");`;
       body.push(`        try`);
       body.push(`        {`);
-      if (step.op === "fillet") {
-        body.push(`            opFillet(context, id + "${step.id}", {`);
-        body.push(`                "entities" : ${edges},`);
-        body.push(`                "radius"   : ${expr(step.value)} * inch`);
-        body.push(`            });`);
-      } else {
-        body.push(`            opChamfer(context, id + "${step.id}", {`);
-        body.push(`                "entities"    : ${edges},`);
-        body.push(`                "chamferType" : ChamferType.EQUAL_OFFSETS,`);
-        body.push(`                "width"       : ${expr(step.value)} * inch`);
-        body.push(`            });`);
-      }
+      body.push(...blend(cornerOnly ? corners : edges, "            "));
       body.push(`        }`);
       body.push(`        catch (error)`);
       body.push(`        {`);
-      body.push(`            reportFeatureWarning(context, id, "The ${step.op} \\"${step.id}\\" was skipped: it is too large for this part's edges at these dimensions.");`);
+      if (cornerOnly) {
+        body.push(`            ${skipped}`);
+      } else {
+        // Too big for every edge: round the corners alone before giving up.
+        body.push(`            try`);
+        body.push(`            {`);
+        body.push(...blend(corners, "                "));
+        body.push(`                reportFeatureInfo(context, id, "The ${step.op} \\"${step.id}\\" is too large for every edge at these dimensions, so only the corners were rounded.");`);
+        body.push(`            }`);
+        body.push(`            catch (error2)`);
+        body.push(`            {`);
+        body.push(`                ${skipped}`);
+        body.push(`            }`);
+      }
       body.push(`        }`);
       body.push("");
     } else if (step.op === "boolean_union") {
