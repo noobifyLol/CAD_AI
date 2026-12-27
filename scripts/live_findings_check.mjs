@@ -4,7 +4,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { visibleStdNames } from './build_std_names.mjs';
 
-const { fixArrayJoins, flipMissedCutters, gearSizesFromPrompt, looksLikeEditRequest, missingSlantFeedback, namesSeveralParts, parseLenientJson, statedHeightFeedback, plainCuratedExample, countStatedSizes, statedOverallFeedback, scaleStandardPartToPrompt, briefOverallInches, proportionsClash } = await import('../ai.js');
+const { fixArrayJoins, flipMissedCutters, gearSizesFromPrompt, looksLikeEditRequest, missingSlantFeedback, namesSeveralParts, parseLenientJson, statedHeightFeedback, plainCuratedExample, countStatedSizes, statedOverallFeedback, scaleStandardPartToPrompt, briefOverallInches, proportionsClash, isFlatSlab } = await import('../ai.js');
 const { autoFixCallKeys, autoFixRuntimeTypes, autoFixUnitAliases } = await import('../featureScriptGeometry.js');
 const { interpret, isLocalBuildAvailable, localBuildFeatureScript } = await import('../localBuild.js');
 const { resolveKitIds } = await import('../partKit.js');
@@ -230,6 +230,10 @@ export const discPart = defineFeature(function(context is Context, id is Id, def
   check('a flat hexagon is not a pencil', proportionsClash(brief, { metrics: { bbox_mm: [0, 0, 0, 50.8, 0.9, 45.2] } }) === true);
   check('a long thin part fits a pencil brief at any scale', proportionsClash(brief, { metrics: { bbox_mm: [0, 0, 0, 8, 8, 180] } }) === false);
 }
+
+// 2026-12-26: "a bottle with a screw cap" came back as a DeepCAD bottle outline 10 mm thick.
+check('a 10 x 40 x 51 mm bottle outline is a flat slab', isFlatSlab({ ok: true, metrics: { bbox_mm: [0, 0, 0, 10.1, 40.5, 50.8] } }) === true);
+check('a round bottle is not a flat slab', isFlatSlab({ ok: true, metrics: { bbox_mm: [0, 0, 0, 60, 60, 150] } }) === false);
 
 if (failures) { console.log(`\n${failures} LIVE FINDINGS CHECK(S) FAILED`); process.exit(1); }
 console.log('\nALL LIVE FINDINGS CHECKS PASSED');

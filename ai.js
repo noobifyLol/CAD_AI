@@ -6799,6 +6799,14 @@ const DATASET_NAMES = {
  * examples, the standard parts and the DeepCAD library, one short model call, then the pick is
  * test-built. Returns { fit: "exact" | "close", candidate, reason, result } or null.
  */
+/** A part whose thinnest size is under 30 % of its middle size: one extruded outline (the DeepCAD bottle was exactly 25 %). */
+export function isFlatSlab(build) {
+  const box = build?.metrics?.bbox_mm;
+  if (!build?.ok || !Array.isArray(box) || box.length !== 6) return false;
+  const [thin, middle] = [box[3] - box[0], box[4] - box[1], box[5] - box[2]].sort((a, b) => a - b);
+  return middle > 0 && thin / middle < 0.3;
+}
+
 async function aiDatasetChoice(prompt, dims, requestId) {
   let chooser;
   let candidates;
@@ -6827,7 +6835,22 @@ async function aiDatasetChoice(prompt, dims, requestId) {
   }
   console.log(`[AI] Dataset choice: ${choice ? `${choice.candidate.id} ${choice.fit} "${choice.candidate.name.slice(0, 90)}"` : "none"}`);
   if (!choice) return null;
-  const result = await buildDatasetChoice(prompt, choice, dims);
+  let result = await buildDatasetChoice(prompt, choice, dims);
+  // Many DeepCAD "objects" are one extruded outline: "a bottle with a screw cap" came back as a
+  // 10 mm-thick bottle silhouette while the hand-checked revolved Bottle With Neck was on the list.
+  // A flat slab loses to a hand-checked example of the same object.
+  if (result && choice.candidate.source === "deepcad") {
+    const example = candidates.find(c => c.source === "example" && sameObjectKind(prompt, c.name));
+    const build = example ? await localBuildFeatureScript(result.code).catch(() => null) : null;
+    if (example && isFlatSlab(build)) {
+      const swapped = await buildDatasetChoice(prompt, { candidate: example, fit: choice.fit, reason: `The DeepCAD pick was a flat outline, so the hand-checked "${example.name}" is used instead.` }, dims);
+      if (swapped) {
+        console.log(`[AI] The DeepCAD pick is a flat outline; using the hand-checked "${example.name}" instead.`);
+        choice = { ...choice, candidate: example };
+        result = swapped;
+      }
+    }
+  }
   if (!result) console.log(`[AI] The chosen dataset part ${choice.candidate.id} did not build as one piece; not used.`);
   return result ? { ...choice, result } : null;
 }
