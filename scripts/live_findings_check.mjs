@@ -4,7 +4,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { visibleStdNames } from './build_std_names.mjs';
 
-const { fixArrayJoins, flipMissedCutters, gearSizesFromPrompt, looksLikeEditRequest, missingSlantFeedback, namesSeveralParts, parseLenientJson, statedHeightFeedback, plainCuratedExample, countStatedSizes, statedOverallFeedback, scaleStandardPartToPrompt, briefOverallInches, proportionsClash, isFlatSlab } = await import('../ai.js');
+const { fixArrayJoins, flipMissedCutters, gearSizesFromPrompt, looksLikeEditRequest, missingSlantFeedback, namesSeveralParts, parseLenientJson, statedHeightFeedback, plainCuratedExample, countStatedSizes, statedOverallFeedback, scaleStandardPartToPrompt, briefOverallInches, proportionsClash, isFlatSlab, unusedDialogParams } = await import('../ai.js');
 const { autoFixCallKeys, autoFixRuntimeTypes, autoFixUnitAliases } = await import('../featureScriptGeometry.js');
 const { interpret, isLocalBuildAvailable, localBuildFeatureScript } = await import('../localBuild.js');
 const { resolveKitIds } = await import('../partKit.js');
@@ -234,6 +234,37 @@ export const discPart = defineFeature(function(context is Context, id is Id, def
 // 2026-12-26: "a bottle with a screw cap" came back as a DeepCAD bottle outline 10 mm thick.
 check('a 10 x 40 x 51 mm bottle outline is a flat slab', isFlatSlab({ ok: true, metrics: { bbox_mm: [0, 0, 0, 10.1, 40.5, 50.8] } }) === true);
 check('a round bottle is not a flat slab', isFlatSlab({ ok: true, metrics: { bbox_mm: [0, 0, 0, 60, 60, 150] } }) === false);
+
+// 2026-12-28 live report: 8 mm came out as 7.87 (0.31 in), a 100 mm / 10 mm flange kept the
+// example's 4 in / 0.375 in, a phone stand's Width/Depth/Height boxes did nothing, and "80 mm
+// wide" scaled the phone stand's largest size instead of its width.
+{
+  const { snapDefaultsToStatedSizes } = await import('../promptDimensions.js');
+  const hole = snapDefaultsToStatedSizes('isLength(definition.holeDia, { (inch) : [0.05, 0.31, 2] } as LengthBoundSpec);', 'a plate with 8 mm holes');
+  check('0.31 in snaps to exactly 8 mm', /\[0\.05, 0\.314961, 2\]/.test(hole.code), hole.code);
+  const flange = snapDefaultsToStatedSizes(`isLength(definition.flangeRadius, { (inch) : [0.5, 2.0, 12.0] } as LengthBoundSpec);
+isLength(definition.thickness, { (inch) : [0.05, 0.375, 3.0] } as LengthBoundSpec);
+isLength(definition.lip, { (inch) : [0.01, 0.1, 1.0] } as LengthBoundSpec);`, 'a flange 100 mm diameter, 10 mm thick');
+  const to = Object.fromEntries(flange.snapped.map(e => [e.name, e.to]));
+  check('a 100 mm flange radius snaps to 50 mm', to.flangeRadius === 1.9685, JSON.stringify(to));
+  check('10 mm thick snaps from 0.375 in', to.thickness === 0.393701, JSON.stringify(to));
+  check('an unrelated size is left alone', !('lip' in to));
+  check('no stated size, nothing snapped', snapDefaultsToStatedSizes('isLength(definition.a, { (inch) : [0.05, 0.31, 2] } as LengthBoundSpec);', 'a phone stand').snapped.length === 0);
+  const stand = `export const s = defineFeature(function(context is Context, id is Id, definition is map)
+    precondition
+    {
+        isLength(definition.width, { (inch) : [0.5, 3.0, 12.0] } as LengthBoundSpec);
+        isLength(definition.depth, { (inch) : [0.5, 3.0, 12.0] } as LengthBoundSpec);
+        isLength(definition.height, { (inch) : [0.5, 4.0, 12.0] } as LengthBoundSpec);
+    }
+    {
+        var w = definition.width;
+    });`;
+  check('dialog sizes that do nothing are found', JSON.stringify(unusedDialogParams(stand)) === '["depth","height"]', JSON.stringify(unusedDialogParams(stand)));
+  const part = 'isInteger(definition.scale, { (unitless) : [10, 100, 1000] } as IntegerBoundSpec);';
+  const wide = await scaleStandardPartToPrompt(part, 'a phone stand 80 mm wide', { ok: true, metrics: { bbox_mm: [0, 0, 0, 77.9, 142.7, 126.8] } });
+  check('"80 mm wide" scales the width, not the largest size', wide?.scale === 103, JSON.stringify(wide?.scale));
+}
 
 if (failures) { console.log(`\n${failures} LIVE FINDINGS CHECK(S) FAILED`); process.exit(1); }
 console.log('\nALL LIVE FINDINGS CHECKS PASSED');

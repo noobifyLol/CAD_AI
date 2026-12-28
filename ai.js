@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, readdirSync, writeFileSync, mkdirSync } from "node:fs";
-import { applyPromptToExample, parsePromptMeasurements, promptDimsFallback, promptFeatureNames } from "./promptDimensions.js";
+import { applyPromptToExample, parsePromptMeasurements, promptDimsFallback, promptFeatureNames, snapDefaultsToStatedSizes } from "./promptDimensions.js";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import Groq from "groq-sdk";
@@ -6799,6 +6799,10 @@ const DATASET_NAMES = {
  * examples, the standard parts and the DeepCAD library, one short model call, then the pick is
  * test-built. Returns { fit: "exact" | "close", candidate, reason, result } or null.
  */
+// Objects that really are one extruded outline, where a flat DeepCAD part is right (a pipe
+// bracket with a circular opening was swapped for an L bracket).
+const NATURALLY_FLAT_OBJECTS = /\b(brackets?|plates?|clips?|gaskets?|washers?|shims?|spacers?|panels?|signs?|tags?|keys?|hooks?|levers?|cards?|rulers?|combs?|coasters?|stencils?|templates?|labels?|badges?|bookmarks?|wrench(?:es)?|spatulas?|blades?|links?|straps?|clamps?|lids?|covers?|flanges?|gears?|sprockets?|cams?|cranks?)\b/i;
+
 /** A part whose thinnest size is under 30 % of its middle size: one extruded outline (the DeepCAD bottle was exactly 25 %). */
 export function isFlatSlab(build) {
   const box = build?.metrics?.bbox_mm;
@@ -6835,11 +6839,19 @@ async function aiDatasetChoice(prompt, dims, requestId) {
   }
   console.log(`[AI] Dataset choice: ${choice ? `${choice.candidate.id} ${choice.fit} "${choice.candidate.name.slice(0, 90)}"` : "none"}`);
   if (!choice) return null;
+  // A standard part has one dialog size, "Scale (%)": it cannot be "exact" for a prompt that asks
+  // for an angle or for several separate sizes (the chooser said a phone stand's back "can be set
+  // to a 15° tilt").
+  if (choice.fit === "exact" && choice.candidate.source === "standard"
+    && (/\d\s*(?:°|deg(?:rees?)?\b)/i.test(prompt) || countStatedSizes(prompt) >= 2)) {
+    console.log("[AI] A standard part only scales; the prompt asks for an angle or several sizes, so it is a close fit.");
+    choice = { ...choice, fit: "close", reason: `${choice.reason} It only scales as a whole, so the angle or separate sizes asked for are not set.` };
+  }
   let result = await buildDatasetChoice(prompt, choice, dims);
   // Many DeepCAD "objects" are one extruded outline: "a bottle with a screw cap" came back as a
   // 10 mm-thick bottle silhouette while the hand-checked revolved Bottle With Neck was on the list.
   // A flat slab loses to a hand-checked example of the same object.
-  if (result && choice.candidate.source === "deepcad") {
+  if (result && choice.candidate.source === "deepcad" && !NATURALLY_FLAT_OBJECTS.test(prompt)) {
     const example = candidates.find(c => c.source === "example" && sameObjectKind(prompt, c.name));
     const build = example ? await localBuildFeatureScript(result.code).catch(() => null) : null;
     if (example && isFlatSlab(build)) {
@@ -6866,21 +6878,36 @@ export async function scaleStandardPartToPrompt(code, prompt, build = null) {
   const parsed = parsePromptMeasurements(prompt);
   const main = [
     ...(parsed.triple || []),
-    ...parsed.lengths.filter(l => /^(diameter|radius|length|width|height|depth|cube|acrossFlats)$/.test(l.role))
+    ...parsed.lengths.filter(l => /^(diameter|radius|length|cube|acrossFlats)$/.test(l.role))
       .map(l => (l.role === "radius" ? 2 * l.inches : l.inches)),
   ];
-  if (!main.length) return null;
-  const askedMm = Math.max(...main) * 25.4;
+  // "80 mm wide" is the part's width, not its largest size (a phone stand came out 44 mm wide).
+  // The converted parts keep CadQuery's layout: X is the width, Y the depth, Z the height.
+  const axisOf = { width: 0, depth: 1, height: 2 };
+  const along = parsed.lengths.filter(l => l.role in axisOf);
+  if (!main.length && !along.length) return null;
   const built = build || await localBuildFeatureScript(code);
   const box = built?.metrics?.bbox_mm;
   if (!built?.ok || !box) return null;
-  const largestMm = Math.max(box[3] - box[0], box[4] - box[1], box[5] - box[2]);
+  const extents = [box[3] - box[0], box[4] - box[1], box[5] - box[2]];
+  const largestMm = Math.max(...extents);
   if (!(largestMm > 0)) return null;
-  const scale = Math.max(10, Math.min(1000, Math.round(100 * askedMm / largestMm)));
+  let askedMm;
+  let currentMm;
+  if (main.length) {
+    askedMm = Math.max(...main) * 25.4;
+    currentMm = largestMm;
+  } else {
+    askedMm = along[0].inches * 25.4;
+    currentMm = extents[axisOf[along[0].role]];
+    if (!(currentMm > 0)) return null;
+  }
+  const scale = Math.max(10, Math.min(1000, Math.round(100 * askedMm / currentMm)));
   if (scale === 100) return null;
   const scaled = code.replace(/(isInteger\(definition\.scale,\s*\{\s*\(unitless\)\s*:\s*\[\s*10\s*,\s*)100(\s*,\s*1000\s*\])/, `$1${scale}$2`);
   const sizeText = Number((askedMm).toPrecision(3));
-  return { code: scaled, scale, note: `Scaled to ${scale} % so its largest size is about ${sizeText} mm as asked; the other sizes keep the original's proportions. Change "Scale (%)" in the feature dialog.` };
+  const which = main.length ? "largest size" : along[0].role;
+  return { code: scaled, scale, note: `Scaled to ${scale} % so its ${which} is about ${sizeText} mm as asked; the other sizes keep the original's proportions. Change "Scale (%)" in the feature dialog.` };
 }
 
 async function buildDatasetChoice(prompt, { candidate, fit, reason }, dims = {}) {
@@ -7691,10 +7718,35 @@ export function statedOverallFeedback(prompt, build) {
     + "Set the parameter defaults to the requested sizes (convert mm to the dialog's units) instead of the worked example's sizes.";
 }
 
+/**
+ * Dialog parameters declared in the precondition but never read in the feature body: boxes in
+ * Onshape's dialog that do nothing (a phone stand's Width, Depth and Height changed nothing).
+ */
+export function unusedDialogParams(code) {
+  const text = stripPartKit(String(code || ""));
+  const pre = text.match(/\bprecondition\s*\{/);
+  if (!pre) return [];
+  let depth = 0;
+  let end = -1;
+  for (let i = pre.index + pre[0].length - 1; i < text.length; i += 1) {
+    if (text[i] === "{") depth += 1;
+    else if (text[i] === "}" && --depth === 0) { end = i; break; }
+  }
+  if (end < 0) return [];
+  const declared = [...new Set([...text.slice(pre.index, end).matchAll(/\bis(?:Length|Integer|Real|Angle)\s*\(\s*definition\.(\w+)/g)].map(m => m[1]))];
+  const body = text.slice(end + 1);
+  return declared.filter(name => !new RegExp(`definition\\.${name}\\b|definition\\[\\s*"${name}"\\s*\\]`).test(body));
+}
+
 function designIssueFeedback(prompt, strict, brief = "") {
   const build = strict.localBuild;
   if (!build || build.ok !== true) return null;
   const issues = [...(build.notes || [])];
+  const unused = unusedDialogParams(strict.code);
+  if (unused.length) {
+    issues.push(`The dialog sizes ${unused.join(", ")} do nothing: they are declared in the precondition but never used, so changing them in Onshape changes nothing. `
+      + "Use each one in the geometry (sketch sizes, extrude depths, positions), or remove it.");
+  }
   const overallIssue = statedOverallFeedback(prompt, build);
   if (overallIssue) issues.unshift(overallIssue);
   const sizeIssue = overallIssue ? null : sizeMismatchFeedback(brief, build);
@@ -8746,7 +8798,36 @@ function buildGearTemplateResult(prompt, dims, learningContext, retrieval, warni
 
 // ─── Public: Generate ─────────────────────────────────────────────────────────
 
+/**
+ * Every result's dialog sizes that are within 6 % of a size the prompt states are set to exactly
+ * that size (8 mm came out as 0.31 in = 7.87 mm; a 100 mm, 10 mm thick flange as 101.6 x 9.5 mm).
+ * The snapped part is test-built again and kept only if it still builds the same way.
+ */
 export async function generateFeatureScript(prompt, options = {}) {
+  const result = await generateFeatureScriptCore(prompt, options);
+  if (!result?.code || looksLikeEditRequest(prompt)) return result;
+  try {
+    const { code, snapped } = snapDefaultsToStatedSizes(result.code, prompt);
+    if (!snapped.length) return result;
+    const [before, after] = await Promise.all([localBuildFeatureScript(result.code), localBuildFeatureScript(code)]);
+    if (after.ok === false || (before.ok && after.metrics?.bodies !== before.metrics?.bodies)) {
+      console.log(`[AI] Exact stated sizes would break the part (${after.error || "piece count changed"}); kept the AI's values.`);
+      return result;
+    }
+    const fmt = value => `${Number((value * 25.4).toPrecision(4))} mm`;
+    console.log(`[AI] Set to the exact stated sizes: ${snapped.map(s => `${s.name} ${s.from} -> ${s.to} in`).join(", ")}`);
+    return {
+      ...result,
+      code,
+      warnings: [...(result.warnings || []), `Set to the exact sizes you asked for: ${snapped.map(s => `${s.name} ${fmt(s.from)} -> ${fmt(s.to)}`).join(", ")}.`],
+    };
+  } catch (err) {
+    console.warn(`[AI] Stated-size snap skipped: ${String(err?.message || err).slice(0, 120)}`);
+    return result;
+  }
+}
+
+async function generateFeatureScriptCore(prompt, options = {}) {
   console.log(`[AI] Generating: "${prompt}"`);
 
   const learningContext = normalizeLearningContext(options.learningContext);
@@ -8898,6 +8979,19 @@ export async function generateFeatureScript(prompt, options = {}) {
       }
       // Also when the detailed generator's part falls apart and the plan's is one piece (a statue
       // came back in 4 loose pieces while the plan had built it whole with one buried detail).
+      // A plan result that was set aside has a known problem; the AI's close dataset pick is a real,
+      // test-built design of the same kind of object, so it comes first (a tilted phone stand came
+      // back as an 80 x 6 x 6 mm bar while the BenchCAD phone stand was the backup).
+      if (planFallback && !bestCandidate?.ok && datasetChoice?.result) {
+        const backupBuild = dims.designBrief ? await localBuildFeatureScript(datasetChoice.result.code).catch(() => null) : null;
+        if (!proportionsClash(dims.designBrief, backupBuild)) {
+          console.log(`[AI] Nothing the AI wrote is right; using the close dataset part "${datasetChoice.candidate.name.slice(0, 60)}" over the flawed plan result.`);
+          return {
+            ...datasetChoice.result,
+            warnings: [...(datasetChoice.result.warnings || []), "The AI's own designs for this request had problems, so the closest real design was used. Generate again for a new AI design."],
+          };
+        }
+      }
       if (planFallback && (!bestCandidate?.ok || (bestCandidate.looseBodies && !planFallback.looseBodies))) {
         console.log(bestCandidate?.ok ? "[AI] The detailed generator's part is in loose pieces; using the one-piece plan result with a note." : "[AI] The detailed generator found nothing that builds; using the built plan result with a note.");
         bestCandidate = planFallback;
@@ -8965,6 +9059,21 @@ export async function generateFeatureScript(prompt, options = {}) {
           : String(bestCandidate.designIssue).replace(/^The part built, but it is not right yet\.\s*/, "").split(/(?<=\.)\s/)[0].slice(0, 160);
         warnings = [`The AI's attempts kept a design problem (${problem}), so the hand-checked "${curated.example.title}" example was returned${curated.sizes ? ` with your sizes applied (${curated.sizes})` : ""}. Generate again for a new AI design.`];
         repairSummary = { repaired: false, explanation: [], localIssues: [], fatalIssues: [], strict: validateFeatureScriptStrict(curated.code) };
+      } else if (datasetChoice?.result && (bestCandidate.looseBodies || /nothing in the part is slanted|too simple|plain outline/i.test(String(bestCandidate.designIssue || "")))) {
+        // The AI's part misses the main thing asked (the tilt, any real detail, or holding together)
+        // and the AI's close dataset pick is a real design of that object: use it (a phone stand
+        // "with the back tilted 15 degrees" came back flat while the BenchCAD stand's back is tilted).
+        const backupBuild = dims.designBrief ? await localBuildFeatureScript(datasetChoice.result.code).catch(() => null) : null;
+        if (!proportionsClash(dims.designBrief, backupBuild)) {
+          console.log(`[AI] Best AI attempt misses what was asked; returning the close dataset part "${datasetChoice.candidate.name.slice(0, 60)}" instead.`);
+          const problem = bestCandidate.looseBodies
+            ? `it came out as ${bestCandidate.strict?.localBuild?.metrics?.bodies} separate pieces`
+            : String(bestCandidate.designIssue).replace(/^The part built, but it is not right yet\.\s*/, "").split(/(?<=\.)\s/)[0].slice(0, 160);
+          return {
+            ...datasetChoice.result,
+            warnings: [`The AI's own design had a problem (${problem}), so the closest real design was used.`, ...(datasetChoice.result.warnings || [])],
+          };
+        }
       }
     }
 

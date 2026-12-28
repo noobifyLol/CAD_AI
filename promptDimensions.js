@@ -379,3 +379,41 @@ export function promptFeatureNames(prompt) {
   const name = picked.map((word, index) => (index ? word[0].toUpperCase() + word.slice(1) : word)).join("");
   return { featureName: /^[a-z]/.test(name) ? name : `part${name}`, featureLabel: label };
 }
+
+/**
+ * Snaps dialog defaults that are within 6 % of a size the prompt states to that exact size. The
+ * AI converts millimeters to inches itself and rounds ("8 mm" became 0.31 in = 7.87 mm), or keeps
+ * an example's round inch value next to the asked one (a 100 mm flange came out 4 in = 101.6 mm).
+ * Diameters also count as radii and radii as diameters. Returns { code, snapped: [{ name, from, to }] }.
+ */
+export function snapDefaultsToStatedSizes(code, prompt) {
+  const text = String(prompt || "");
+  const stated = new Set();
+  for (const match of text.matchAll(new RegExp(`(\\d+(?:\\.\\d+)?)\\s*(${UNIT_PATTERN})(?![a-z\\d])`, "gi"))) {
+    const unit = UNIT_INCHES[match[2].toLowerCase()];
+    if (unit) stated.add(Number(match[1]) * unit);
+  }
+  const parsed = parsePromptMeasurements(text);
+  (parsed.triple || []).forEach(value => stated.add(value));
+  parsed.lengths.forEach(entry => stated.add(entry.inches));
+  if (parsed.threadDiameter) stated.add(parsed.threadDiameter);
+  const sizes = [...stated].filter(value => value > 0).flatMap(value => [value, value / 2, value * 2]);
+  if (!sizes.length) return { code, snapped: [] };
+  const snapped = [];
+  const out = String(code || "").replace(PARAM_RE, (whole, isCall, kind, name, unit, min, def, max) => {
+    if (kind !== "Length" || unit !== "inch") return whole;
+    const d = Number(def);
+    const lo = Number(min);
+    const hi = Number(max);
+    let best = null;
+    for (const size of sizes) {
+      const off = Math.abs(d - size) / size;
+      if (off <= 0.06 && off > 1e-4 && size >= lo && size <= hi && (!best || off < best.off)) best = { size, off };
+    }
+    if (!best) return whole;
+    const to = Number(best.size.toPrecision(6));
+    snapped.push({ name, from: d, to });
+    return whole.replace(/\[\s*([-\d.]+)\s*,\s*([-\d.]+)\s*,/, (all, a) => `[${a}, ${to},`);
+  });
+  return { code: snapped.length ? out : code, snapped };
+}
