@@ -44,7 +44,14 @@ const UNIT_INCHES = { mm: 1 / 25.4, millimeter: 1 / 25.4, millimeters: 1 / 25.4,
 export function parseOverallSizeInches(prompt) {
   const pattern = /(\d+(?:\.\d+)?)\s*(millimeters?|mm|cm|m|inches|inch|in|"|ft|feet|foot)(?![a-z])/gi;
   let best = null;
-  for (const match of String(prompt || "").matchAll(pattern)) {
+  const text = String(prompt || "");
+  for (const match of text.matchAll(pattern)) {
+    // "a bracket for a 2 inch pipe": the pipe's size, not the bracket's (it came out 2 in across
+    // and 0.5 mm thick).
+    const after = text.slice(match.index + match[0].length, match.index + match[0].length + 25);
+    const before = text.slice(Math.max(0, match.index - 14), match.index);
+    if (/^\s*(?:-\s*)?(?:diameter\s+|dia\s+|od\s+)?(?:pipes?|tubes?|tubing|rods?|shafts?|bolts?|screws?|dowels?|hoses?|cables?|axles?|bars?|poles?)\b/i.test(after)
+      || /\b(?:for|fits?|fitting|holds?|holding)\s+(?:an?|the|my)?\s*$/i.test(before)) continue;
     const inches = Number(match[1]) * UNIT_INCHES[match[2].toLowerCase()];
     if (Number.isFinite(inches) && inches > 0) best = Math.max(best ?? 0, inches);
   }

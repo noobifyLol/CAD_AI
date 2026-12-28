@@ -112,7 +112,9 @@ export function parsePromptMeasurements(prompt) {
     const before = text.slice(index ? numbers[index - 1].index + numbers[index - 1][0].length : 0, start).slice(-30);
     const roleAfter = ROLE_WORDS.find(entry => entry.pattern.test(after.split(/\b(?:and|with|,)\b|,/i)[0]));
     const roleBefore = ROLE_WORDS.find(entry => entry.pattern.test(before.split(/\b(?:and|with)\b|,/i).pop()));
-    const role = (roleAfter || roleBefore)?.role;
+    // "a cube 20 mm", "cube of 20 mm": the size after the word cube is every side.
+    const cubeBefore = !roleAfter && !roleBefore && /\bcubes?\s*(?:of|with\s+sides?\s+of|,|:)?\s*$/i.test(before) ? "cube" : null;
+    const role = (roleAfter || roleBefore)?.role || cubeBefore;
     if (!role) return;
     const scale = match[2] ? UNIT_INCHES[match[2].toLowerCase()] : defaultScale;
     result.lengths.push({ inches: Number(match[1]) * scale, role });
@@ -246,7 +248,16 @@ export function applyPromptToExample(code, prompt) {
 
   // "M10 bolt": the thread is the shaft (or a nut's bore).
   if (parsed.threadDiameter) {
-    set(pickParam(params, used, { include: /shaft.*radius|bore.*radius|major.*radius/i }), parsed.threadDiameter / 2, true);
+    const d = parsed.threadDiameter;
+    if (/"Feature Type Name"\s*:\s*"[^"]*washer/i.test(code)) {
+      // A washer "for an M8 bolt" (ISO 7089): 1.05 d clearance hole, 2 d outside, 0.2 d thick
+      // (it came back at the example's 1 in).
+      set(pickParam(params, used, { include: /(hole|inner|bore).*radius/i }), d * 0.525);
+      set(pickParam(params, used, { include: /(outer|outside).*radius|^radius$/i }), d);
+      set(pickParam(params, used, { include: /thick/i }), d * 0.2);
+    } else {
+      set(pickParam(params, used, { include: /shaft.*radius|bore.*radius|major.*radius/i }), d / 2, true);
+    }
   }
 
   if (!values.size) return { code, applied: [] };

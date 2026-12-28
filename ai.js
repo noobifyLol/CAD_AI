@@ -6885,6 +6885,14 @@ export async function scaleStandardPartToPrompt(code, prompt, build = null) {
   // The converted parts keep CadQuery's layout: X is the width, Y the depth, Z the height.
   const axisOf = { width: 0, depth: 1, height: 2 };
   const along = parsed.lengths.filter(l => l.role in axisOf);
+  // "a flat washer for an M8 bolt" came back at the BenchCAD washer's 10 mm (an M5 size). A thread
+  // size gives a washer's outside diameter (about 2 d, ISO 7089) and a nut's width across corners
+  // (about 1.6 d across flats, so 1.85 d across corners).
+  const label = (code.match(/"Feature Type Name"\s*:\s*"([^"]+)"/) || [])[1] || "";
+  if (!main.length && !along.length && parsed.threadDiameter) {
+    if (/washer/i.test(label)) main.push(parsed.threadDiameter * 2);
+    else if (/\bnut\b/i.test(label)) main.push(parsed.threadDiameter * 1.85);
+  }
   if (!main.length && !along.length) return null;
   const built = build || await localBuildFeatureScript(code);
   const box = built?.metrics?.bbox_mm;
@@ -6923,6 +6931,16 @@ async function buildDatasetChoice(prompt, { candidate, fit, reason }, dims = {})
     code = built.code;
     featureLabel = built.featureLabel;
     note = built.warnings?.find(w => /^No size in the prompt/.test(w)) || "";
+    // Some DeepCAD parts are near sheets (a pipe bracket 0.5 mm thick and 50 mm long): not a part.
+    const sheet = await localBuildFeatureScript(code).catch(() => null);
+    const box = sheet?.metrics?.bbox_mm;
+    if (sheet?.ok && Array.isArray(box) && box.length === 6) {
+      const [thin, , large] = [box[3] - box[0], box[4] - box[1], box[5] - box[2]].sort((a, b) => a - b);
+      if (large > 0 && thin / large < 0.02) {
+        console.log(`[AI] The chosen DeepCAD part is a sheet (${thin.toFixed(2)} mm thick, ${large.toFixed(0)} mm long); not used.`);
+        return null;
+      }
+    }
   } else {
     if (source === "example") {
       const customized = applyPromptToExample(ref.content, prompt);
@@ -8970,12 +8988,14 @@ async function generateFeatureScriptCore(prompt, options = {}) {
       // An example that only shares a word ("a pencil" matched the Pencil Holder) sends the request
       // to the detailed generator first. When nothing it wrote builds, the plan compiler gets a
       // turn before the closest dataset shape (a flat 0.9 mm hexagon came back as the pencil).
-      if (!bestCandidate?.ok && !planFirst && ENABLE_PLAN_COMPILER && dims.shape !== "GEAR_SPUR") {
-        console.log("[AI] The detailed generator found nothing that builds; trying the plan compiler.");
+      // Also when its part falls apart into loose pieces (a statue came back as 3 pieces with the
+      // plan never tried; the plan had built a statue in one piece before).
+      if ((!bestCandidate?.ok || bestCandidate.looseBodies) && !planFirst && ENABLE_PLAN_COMPILER && dims.shape !== "GEAR_SPUR") {
+        console.log(bestCandidate?.ok ? "[AI] The detailed generator's part is in loose pieces; trying the plan compiler." : "[AI] The detailed generator found nothing that builds; trying the plan compiler.");
         reportProgress("Trying a step-by-step plan instead");
         const planResult = await generateViaPlanCompiler(prompt, dims, learningContext, requestId).catch(() => null);
         if (planResult?.setAside) planFallback = planResult;
-        else if (planResult?.ok) bestCandidate = planResult;
+        else if (planResult?.ok && !planResult.looseBodies) bestCandidate = planResult;
       }
       // Also when the detailed generator's part falls apart and the plan's is one piece (a statue
       // came back in 4 loose pieces while the plan had built it whole with one buried detail).

@@ -266,6 +266,29 @@ isLength(definition.lip, { (inch) : [0.01, 0.1, 1.0] } as LengthBoundSpec);`, 'a
   check('"80 mm wide" scales the width, not the largest size', wide?.scale === 103, JSON.stringify(wide?.scale));
 }
 
+// 2026-12-28 regression run: "a cube 20 mm" came out 2 in, an M8 washer at 10 mm, and a bracket
+// "for a 2 inch pipe" was scaled to 2 in across.
+{
+  const { parsePromptMeasurements } = await import('../promptDimensions.js');
+  const { parseOverallSizeInches } = await import('../deepcadService.js');
+  check('"a cube 20 mm" is every side', parsePromptMeasurements('a cube 20 mm').lengths[0]?.role === 'cube');
+  check('"a 20 mm cube" still works', parsePromptMeasurements('a 20 mm cube').lengths[0]?.role === 'cube');
+  const washer = await scaleStandardPartToPrompt('annotation { "Feature Type Name" : "Washer" }\nisInteger(definition.scale, { (unitless) : [10, 100, 1000] } as IntegerBoundSpec);', 'a flat washer for an M8 bolt', { ok: true, metrics: { bbox_mm: [0, 0, 0, 1, 10, 10] } });
+  check('an M8 washer is 16 mm across', washer?.scale === 160, JSON.stringify(washer?.scale));
+  check('"for a 2 inch pipe" is not the bracket size', parseOverallSizeInches('a mounting bracket for a 2 inch pipe') === null);
+  check('the part size is still read next to a tube size', Math.abs(parseOverallSizeInches('a clamp for a 25 mm tube, 80 mm long') - 80 / 25.4) < 1e-6);
+}
+
+{
+  const { applyPromptToExample } = await import('../promptDimensions.js');
+  const washer = `annotation { "Feature Type Name" : "Flat Washer" }
+isLength(definition.outerRadius, { (inch) : [0.3, 0.5, 12.0] } as LengthBoundSpec);
+isLength(definition.holeRadius, { (inch) : [0.02, 0.25, 0.45] } as LengthBoundSpec);
+isLength(definition.thickness, { (inch) : [0.005, 0.06, 1.0] } as LengthBoundSpec);`;
+  const got = Object.fromEntries(applyPromptToExample(washer, 'a flat washer for an M8 bolt').applied.map(a => [a.name, Math.round(a.value * 25.4 * 10) / 10]));
+  check('an M8 washer example is 16 mm across with an 8.4 mm hole', got.outerRadius === 8 && got.holeRadius === 4.2 && got.thickness === 1.6, JSON.stringify(got));
+}
+
 if (failures) { console.log(`\n${failures} LIVE FINDINGS CHECK(S) FAILED`); process.exit(1); }
 console.log('\nALL LIVE FINDINGS CHECKS PASSED');
 process.exit(0);
