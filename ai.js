@@ -6959,9 +6959,9 @@ async function datasetLibraryFallback(prompt) {
 // A hand-checked example that clearly matches the prompt: at least two words the user typed
 // (score 4; one word scores under 3) and the same kind of object, with the prompt's sizes put
 // into its dialog when that still validates. null when nothing matches that well.
-export function strongCuratedExample(prompt, dims) {
+export function strongCuratedExample(prompt, dims, { minScore = 4 } = {}) {
   if (dims?.shape === "GEAR_SPUR" && !NOT_A_PLAIN_SPUR_GEAR.test(prompt)) return null;
-  const [example] = selectFsExamplesForPrompt(prompt, dims, 8, 4).filter(candidate => sameObjectKind(prompt, candidate.title));
+  const [example] = selectFsExamplesForPrompt(prompt, dims, 8, minScore).filter(candidate => sameObjectKind(prompt, candidate.title));
   if (!example) return null;
   const customized = applyPromptToExample(example.content, prompt);
   const useCustomized = customized.applied.length > 0 && validateFeatureScriptStrict(customized.code).ok;
@@ -8947,7 +8947,10 @@ export async function generateFeatureScript(prompt, options = {}) {
     // one (a "TV with an ethernet cable" kept coming back as a slab with the screen buried
     // inside it while the library has a working TV).
     if (bestCandidate?.ok && (bestCandidate.looseBodies || bestCandidate.designIssue)) {
-      const curated = strongCuratedExample(prompt, dims);
+      // A part in separate pieces is not usable at all, so one typed word naming the same kind of
+      // object is enough ("a bottle with a screw cap" came back in 2 to 4 pieces while the
+      // hand-checked Bottle With Neck matched only on "bottle").
+      const curated = strongCuratedExample(prompt, dims, { minScore: bestCandidate.looseBodies ? 2 : 4 });
       if (curated) {
         console.log(`[AI] Best AI attempt still has a design problem; returning the "${curated.example.title}" example instead.`);
         selectedCode = curated.code;

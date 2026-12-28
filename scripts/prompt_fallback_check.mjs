@@ -89,5 +89,14 @@ for (const [prompt, title] of [
   else { failures += 1; console.log(`FAIL strong example for "${prompt}" — got ${got || 'none'}, want ${title || 'none'}`); }
 }
 
+// A part in loose pieces lowers the bar to one typed word of the same kind of object.
+{
+  const prompt = 'a bottle with a screw cap';
+  const strict = strongCuratedExample(prompt, promptDimsFallback(prompt) || {});
+  const loose = strongCuratedExample(prompt, promptDimsFallback(prompt) || {}, { minScore: 2 });
+  if (!strict && loose?.example.title === 'Bottle With Neck') console.log('PASS loose pieces: "a bottle with a screw cap" → Bottle With Neck');
+  else { failures += 1; console.log(`FAIL loose pieces bottle — strict ${strict?.example.title}, loose ${loose?.example.title}`); }
+}
+
 if (failures) { console.log(`\n${failures} FALLBACK CHECK(S) FAILED`); process.exit(1); }
 console.log('\nALL FALLBACK CHECKS PASSED');
