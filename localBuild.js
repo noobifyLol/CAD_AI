@@ -72,8 +72,32 @@ async function remoteBuild(code) {
   }
 }
 
+// The same code is built several times per request (validation, design checks, the exact-size
+// pass, fallbacks). On the public site each build is a call to the simulator service, so one
+// flange ran the same check six times. Identical code gives an identical result: keep the last
+// results by code. Builds that did not run (service unreachable, timeout) are not kept.
+const BUILD_CACHE_SIZE = 64;
+const buildCache = new Map();
+
 /** { attempted, ok, error, line, metrics: { bodies, volume_mm3, bbox_mm }, skippedReason } */
 export function localBuildFeatureScript(code) {
+  const key = String(code || "");
+  if (buildCache.has(key)) {
+    const hit = buildCache.get(key);
+    buildCache.delete(key);
+    buildCache.set(key, hit);
+    return hit.then(result => structuredClone(result));
+  }
+  const pending = buildFeatureScriptUncached(key).then(result => {
+    if (!result?.attempted || (result.ok === null && !result.unsupported)) buildCache.delete(key);
+    return result;
+  });
+  buildCache.set(key, pending);
+  while (buildCache.size > BUILD_CACHE_SIZE) buildCache.delete(buildCache.keys().next().value);
+  return pending.then(result => structuredClone(result));
+}
+
+function buildFeatureScriptUncached(code) {
   // LOCAL_BUILD_REMOTE=1 uses the service even where FS-Lite is installed (to test the Render setup).
   if (!isLocalBuildAvailable() || process.env.LOCAL_BUILD_REMOTE === "1") {
     if (REMOTE_URL && process.env.LOCAL_BUILD_CHECK !== "0") return remoteBuild(code);
