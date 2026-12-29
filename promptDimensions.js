@@ -408,8 +408,14 @@ export function snapDefaultsToStatedSizes(code, prompt) {
   (parsed.triple || []).forEach(value => stated.add(value));
   parsed.lengths.forEach(entry => stated.add(entry.inches));
   if (parsed.threadDiameter) stated.add(parsed.threadDiameter);
-  const sizes = [...stated].filter(value => value > 0).flatMap(value => [value, value / 2, value * 2]);
-  if (!sizes.length) return { code, snapped: [] };
+  // Half and double a stated size only for a radius or diameter box ("a 40 mm bore" is a 20 mm
+  // radius); for any other box they snapped sizes nobody asked for (a ramp "200 mm long" had its
+  // 4 in width set to 100 mm).
+  const statedSizes = [...stated].filter(value => value > 0);
+  if (!statedSizes.length) return { code, snapped: [] };
+  const sizesFor = name => (/radius|diam|dia$|bore|\br$/i.test(name)
+    ? statedSizes.flatMap(value => [value, value / 2, value * 2])
+    : statedSizes);
   const snapped = [];
   const out = String(code || "").replace(PARAM_RE, (whole, isCall, kind, name, unit, min, def, max) => {
     if (kind !== "Length" || unit !== "inch") return whole;
@@ -417,7 +423,7 @@ export function snapDefaultsToStatedSizes(code, prompt) {
     const lo = Number(min);
     const hi = Number(max);
     let best = null;
-    for (const size of sizes) {
+    for (const size of sizesFor(name)) {
       const off = Math.abs(d - size) / size;
       if (off <= 0.06 && off > 1e-4 && size >= lo && size <= hi && (!best || off < best.off)) best = { size, off };
     }

@@ -249,6 +249,8 @@ isLength(definition.lip, { (inch) : [0.01, 0.1, 1.0] } as LengthBoundSpec);`, 'a
   check('a 100 mm flange radius snaps to 50 mm', to.flangeRadius === 1.9685, JSON.stringify(to));
   check('10 mm thick snaps from 0.375 in', to.thickness === 0.393701, JSON.stringify(to));
   check('an unrelated size is left alone', !('lip' in to));
+  const ramp = snapDefaultsToStatedSizes('isLength(definition.rampWidth, { (inch) : [1, 4, 12] } as LengthBoundSpec);\nisLength(definition.rampLength, { (inch) : [2, 8, 20] } as LengthBoundSpec);', 'a ramp 200 mm long inclined at 20 degrees');
+  check('half a stated length does not snap a width', JSON.stringify(ramp.snapped.map(s => s.name)) === '["rampLength"]', JSON.stringify(ramp.snapped));
   check('no stated size, nothing snapped', snapDefaultsToStatedSizes('isLength(definition.a, { (inch) : [0.05, 0.31, 2] } as LengthBoundSpec);', 'a phone stand').snapped.length === 0);
   const stand = `export const s = defineFeature(function(context is Context, id is Id, definition is map)
     precondition
@@ -287,6 +289,21 @@ isLength(definition.holeRadius, { (inch) : [0.02, 0.25, 0.45] } as LengthBoundSp
 isLength(definition.thickness, { (inch) : [0.005, 0.06, 1.0] } as LengthBoundSpec);`;
   const got = Object.fromEntries(applyPromptToExample(washer, 'a flat washer for an M8 bolt').applied.map(a => [a.name, Math.round(a.value * 25.4 * 10) / 10]));
   check('an M8 washer example is 16 mm across with an 8.4 mm hole', got.outerRadius === 8 && got.holeRadius === 4.2 && got.thickness === 1.6, JSON.stringify(got));
+}
+
+{
+  // A small triangular rib's two sloped faces passed a phone stand whose back stood straight up.
+  const { statedTiltFeedback, statedTiltAngle } = await import('../ai.js');
+  const p = 'a phone stand 80 mm wide with the back tilted 15 degrees';
+  check('the stated tilt angle is read', statedTiltAngle(p) === 15 && statedTiltAngle('a 12 degree tilted monitor riser') === 12 && statedTiltAngle('a ramp inclined at 20 degrees') === 20);
+  check('a pressure angle, countersink or rotation is not a tilt', statedTiltAngle('a gear with a 20 degree pressure angle') === null && statedTiltAngle('a countersunk hole 90 degrees') === null && statedTiltAngle('a box rotated 45 degrees') === null);
+  const upright = 'skRectangle(sk, "back", { "firstCorner" : vector(0, 0) * inch, "secondCorner" : vector(3, 4) * inch });\nskRegularPolygon(sk2, "rib", { "center" : vector(0, 0) * inch, "firstVertex" : vector(0, 0.2) * inch, "sides" : 3 });';
+  check('an upright back is flagged even with a sloped rib', /not tilted/.test(statedTiltFeedback(p, upright) || ''));
+  check('15 * degree passes', statedTiltFeedback(p, 'var a = 15 * degree;') === null);
+  check('an angle box defaulting to 15 and used passes', statedTiltFeedback(p, 'isInteger(definition.tilt, { (unitless) : [0, 15, 45] } as IntegerBoundSpec);\nopTransform(context, id + "r", { "transform" : rotationAround(axis, definition.tilt * degree) });') === null);
+  check('an angle box that is never used does not pass', /not tilted/.test(statedTiltFeedback(p, 'isInteger(definition.tilt, { (unitless) : [5, 15, 30] } as IntegerBoundSpec);\nvar tilt = definition.tilt;') || ''));
+  check('a BenchCAD plane leaning 15.8 degrees passes', statedTiltFeedback(p, 'plane(vector(38.93, 55.1427, -0.8454) * u, vector(0, 0.2723, 0.9622), vector(-1, 0, 0))') === null);
+  check('a sketch line at 15 degrees passes', statedTiltFeedback(p, 'skLineSegment(sk, "l", { "start" : vector(0, 0) * inch, "end" : vector(1.0718, 4) * inch });') === null);
 }
 
 if (failures) { console.log(`\n${failures} LIVE FINDINGS CHECK(S) FAILED`); process.exit(1); }

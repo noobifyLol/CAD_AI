@@ -6864,6 +6864,14 @@ async function aiDatasetChoice(prompt, dims, requestId) {
     }
   }
   if (!result) console.log(`[AI] The chosen dataset part ${choice.candidate.id} did not build as one piece; not used.`);
+  // Any pick (an example too) is only close when the prompt states a tilt the part has no way to
+  // take: "a laptop stand angled 12 degrees" got the hand-checked Laptop Stand, whose slope comes
+  // from its height and depth, returned as exact. Kept as the backup if the AI does no better.
+  if (result && choice.fit === "exact" && statedTiltFeedback(prompt, result.code)) {
+    console.log("[AI] The dataset pick has no setting for the tilt asked; it is a close fit.");
+    choice = { ...choice, fit: "close", reason: `${choice.reason} (It has no setting for the ${statedTiltAngle(prompt)} degree tilt asked.)` };
+    result = (await buildDatasetChoice(prompt, choice, dims)) || result;
+  }
   return result ? { ...choice, result } : null;
 }
 
@@ -7771,7 +7779,7 @@ function designIssueFeedback(prompt, strict, brief = "") {
   if (sizeIssue) issues.push(sizeIssue);
   const heightIssue = statedHeightFeedback(prompt, build);
   if (heightIssue) issues.unshift(heightIssue);
-  const slantIssue = missingSlantFeedback(prompt, build);
+  const slantIssue = missingSlantFeedback(prompt, build) || statedTiltFeedback(prompt, strict.code);
   if (slantIssue) issues.unshift(slantIssue);
   const box = build.metrics?.bbox_mm;
   if (CONTAINER_WORDS.test(prompt) && Array.isArray(box) && box.length === 6 && build.metrics.volume_mm3 > 0) {
@@ -7849,6 +7857,62 @@ export function missingSlantFeedback(prompt, build) {
     ? `The request asks for "${asked[0]}", but nothing in the part is slanted: every face is square to the axes. Build that piece from a sketched `
       + "profile with a slanted line (extrude a triangle or a tilted rectangle), or with kitRod between two points at different heights."
     : null;
+}
+
+// "the back tilted 15 degrees": the part must use that angle somewhere. The slanted-face count
+// alone passed a phone stand whose back stood straight up, because a small triangular rib had two
+// sloped faces. Accepted: "15 * degree", an angle parameter defaulting to 15, the sine, cosine
+// or tangent of 15 degrees written out, or a sketch line with literal coordinates at 15 degrees
+// from either axis.
+export function statedTiltAngle(prompt) {
+  const text = String(prompt || "");
+  const tiltWord = "(?:tilt(?:ed|s|ing)?|inclin(?:ed|es|ing)|slop(?:ed|es|ing)|lean(?:ed|s|ing)?|reclin(?:ed|es|ing)|angled|slanted)";
+  const after = text.match(new RegExp(`\\b${tiltWord}\\b(?:\\s+(?:back|backward|backwards|forward|forwards|up|upward|by|at|to|of|an|angle))*\\s+(\\d+(?:\\.\\d+)?)\\s*(?:°|deg(?:rees?)?\\b)`, "i"));
+  const before = text.match(new RegExp(`(\\d+(?:\\.\\d+)?)\\s*(?:°|-?\\s*deg(?:ree)?s?\\b)\\s*(?:\\w+\\s+)?(?:${tiltWord}|tilt|incline|slope|lean|recline|angle)\\b`, "i"));
+  const angle = Number((after || before)?.[1]);
+  if (!Number.isFinite(angle) || angle <= 0 || angle >= 90) return null;
+  if (before && !after && /\b(pressure|helix|chamfer|countersink|draft|dovetail|thread|cone|taper)\s+angle\b/i.test(text)) return null;
+  return angle;
+}
+
+export function statedTiltFeedback(prompt, code) {
+  const angle = statedTiltAngle(prompt);
+  if (angle === null) return null;
+  const src = stripPartKit(String(code || ""));
+  const num = `0*${String(angle).replace(".", "\\.")}(?:\\.0+)?`;
+  if (new RegExp(`(?<![\\d.])${num}\\s*\\*\\s*degree\\b|\\bdegree\\s*\\*\\s*${num}(?![\\d.])|\\(\\s*degree\\s*\\)\\s*:\\s*\\[[^\\]]*?,\\s*${num}\\s*,`).test(src)) return null;
+  // A dialog box (any kind) that defaults to the angle and is turned into an angle or used in a
+  // rotation: isInteger(definition.backTiltDeg, { (unitless) : [0, 15, 45] }) then
+  // "definition.backTiltDeg * degree". A box that is declared and never used does not count.
+  for (const m of src.matchAll(new RegExp(String.raw`is[A-Z]\w*\(\s*definition\.(\w+)\s*,\s*\{[^}]*\[\s*-?[\d.]+\s*,\s*${num}\s*,`, "g"))) {
+    const names = [m[1]];
+    for (const alias of src.matchAll(new RegExp(String.raw`\bvar\s+(\w+)\s*=\s*definition\.${m[1]}\b[^;]*;`, "g"))) names.push(alias[1]);
+    const lines = src.split("\n").filter(line => !/\bis[A-Z]\w*\(\s*definition\./.test(line));
+    if (lines.some(line => names.some(n => new RegExp(String.raw`(?<![\w.])(?:definition\.)?${n}\b`).test(line)) && /\bdegree\b|rotationAround|\b(?:sin|cos|tan)\s*\(/.test(line))) return null;
+  }
+  const rad = angle * Math.PI / 180;
+  const literals = [Math.sin(rad), Math.cos(rad), Math.tan(rad), 1 / Math.tan(rad)];
+  const numbers = (src.match(/(?<![\w.])\d*\.\d{3,}/g) || []).map(Number);
+  if (numbers.some(n => literals.some(v => Math.abs(n - v) < 0.002))) return null;
+  // A unit direction leaning that far (a converted BenchCAD stand sketches its back on a plane
+  // with normal vector(0, 0.2723, 0.9622), 15.8 degrees from the vertical).
+  for (const m of src.matchAll(/vector\(\s*(-?[\d.]+)\s*,\s*(-?[\d.]+)\s*,\s*(-?[\d.]+)\s*\)/g)) {
+    const parts = [m[1], m[2], m[3]].map(Number).filter(v => Math.abs(v) > 1e-6).map(Math.abs);
+    if (parts.length !== 2 || Math.abs(Math.hypot(...parts) - 1) > 0.01) continue;
+    const fromAxis = Math.atan2(Math.min(...parts), Math.max(...parts)) * 180 / Math.PI;
+    if (Math.abs(fromAxis - angle) <= 2) return null;
+  }
+  const vec = String.raw`vector\(\s*(-?[\d.]+)\s*,\s*(-?[\d.]+)\s*\)`;
+  for (const m of src.matchAll(new RegExp(String.raw`skLineSegment\([^;]*?"start"\s*:\s*\(?\s*${vec}[^;]*?"end"\s*:\s*\(?\s*${vec}`, "g"))) {
+    const dx = Math.abs(Number(m[3]) - Number(m[1]));
+    const dy = Math.abs(Number(m[4]) - Number(m[2]));
+    if (!(dx > 1e-6 && dy > 1e-6)) continue;
+    const fromAxis = Math.atan2(Math.min(dx, dy), Math.max(dx, dy)) * 180 / Math.PI;
+    if (Math.abs(fromAxis - angle) <= 2 || Math.abs(90 - fromAxis - angle) <= 2) return null;
+  }
+  return `The request asks for a ${angle} degree tilt, but the part is not tilted: nothing in the code uses a ${angle} degree angle `
+    + `(no ${angle} * degree, angle parameter, rotation or sketch line at ${angle} degrees). Tilt that piece: sketch its side profile as a polygon `
+    + `of lines whose slanted edge leans ${angle} degrees, and extrude it across the width, or rotate the piece with opTransform and rotationAround.`;
 }
 
 // "a table and a chair" is two objects; "a wheel with a hub and an axle hole" is one object and
@@ -9079,7 +9143,7 @@ async function generateFeatureScriptCore(prompt, options = {}) {
           : String(bestCandidate.designIssue).replace(/^The part built, but it is not right yet\.\s*/, "").split(/(?<=\.)\s/)[0].slice(0, 160);
         warnings = [`The AI's attempts kept a design problem (${problem}), so the hand-checked "${curated.example.title}" example was returned${curated.sizes ? ` with your sizes applied (${curated.sizes})` : ""}. Generate again for a new AI design.`];
         repairSummary = { repaired: false, explanation: [], localIssues: [], fatalIssues: [], strict: validateFeatureScriptStrict(curated.code) };
-      } else if (datasetChoice?.result && (bestCandidate.looseBodies || /nothing in the part is slanted|too simple|plain outline/i.test(String(bestCandidate.designIssue || "")))) {
+      } else if (datasetChoice?.result && (bestCandidate.looseBodies || /nothing in the part is slanted|the part is not tilted|too simple|plain outline/i.test(String(bestCandidate.designIssue || "")))) {
         // The AI's part misses the main thing asked (the tilt, any real detail, or holding together)
         // and the AI's close dataset pick is a real design of that object: use it (a phone stand
         // "with the back tilted 15 degrees" came back flat while the BenchCAD stand's back is tilted).
