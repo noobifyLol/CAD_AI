@@ -5,58 +5,114 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>CAD AI for Onshape</title>
 <style>
-  :root { color-scheme: light; --ink: #1d2733; --muted: #5d6b7a; --line: #d5dce4; --accent: #1f6feb; --ok: #1a7f37; --warn: #9a6700; --bad: #cf222e; }
+  :root {
+    color-scheme: light;
+    --ink: #1d2733; --muted: #5d6b7a; --line: #dde3ea; --soft: #f6f8fa;
+    --blue: #1f6feb; --blue-dark: #1859c4; --blue-soft: #eaf2ff;
+    --green: #1a7f37; --green-dark: #146c2e; --green-soft: #e6f6ea;
+    --warn: #9a6700; --warn-soft: #fff8c5; --bad: #cf222e; --bad-soft: #ffebe9;
+  }
   * { box-sizing: border-box; }
-  body { margin: 0; padding: 12px; font: 13px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink); background: #fff; }
-  h1 { font-size: 15px; margin: 0 0 2px; }
-  .sub { color: var(--muted); margin: 0 0 10px; }
-  textarea, input { width: 100%; font: inherit; padding: 8px; border: 1px solid var(--line); border-radius: 6px; }
-  textarea { min-height: 92px; resize: vertical; }
-  button { font: inherit; padding: 7px 12px; border-radius: 6px; border: 1px solid var(--line); background: #f6f8fa; cursor: pointer; }
-  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-  button:disabled { opacity: .55; cursor: default; }
-  .row { display: flex; gap: 8px; align-items: center; margin: 8px 0; flex-wrap: wrap; }
+  body { margin: 0; padding: 14px; font: 13px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink); background: #fff; }
+  header { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+  .mark { width: 30px; height: 30px; border-radius: 8px; background: var(--blue); color: #fff; display: grid; place-items: center; font-weight: 700; font-size: 13px; letter-spacing: .5px; flex: none; }
+  h1 { font-size: 15px; margin: 0; line-height: 1.2; }
+  .sub { color: var(--muted); margin: 0; font-size: 12px; }
+  .site-link { margin-left: auto; font-size: 12px; color: var(--blue); text-decoration: none; white-space: nowrap; }
+  .site-link:hover { text-decoration: underline; }
+  .card { border: 1px solid var(--line); border-radius: 10px; padding: 12px; margin-bottom: 12px; background: #fff; }
+  label.title { display: block; font-weight: 600; margin-bottom: 6px; }
+  textarea, input { width: 100%; font: inherit; padding: 9px 10px; border: 1px solid var(--line); border-radius: 8px; color: var(--ink); background: #fff; }
+  textarea:focus, input:focus { outline: none; border-color: var(--blue); box-shadow: 0 0 0 3px var(--blue-soft); }
+  textarea { min-height: 84px; resize: vertical; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 0; }
+  .chip { font: inherit; font-size: 12px; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--line); background: var(--soft); color: var(--muted); cursor: pointer; }
+  .chip:hover { border-color: var(--blue); color: var(--blue); background: var(--blue-soft); }
+  .row { display: flex; gap: 8px; align-items: center; margin-top: 10px; flex-wrap: wrap; }
   .grow { flex: 1; }
-  .status { margin: 8px 0; padding: 8px; border-radius: 6px; background: #f6f8fa; white-space: pre-wrap; }
-  .status.ok { background: #dafbe1; color: var(--ok); }
-  .status.warn { background: #fff8c5; color: var(--warn); }
-  .status.bad { background: #ffebe9; color: var(--bad); }
-  ol.steps { margin: 6px 0; padding-left: 18px; color: var(--muted); }
+  button { font: inherit; font-weight: 600; padding: 8px 14px; border-radius: 8px; border: 1px solid var(--line); background: var(--soft); color: var(--ink); cursor: pointer; }
+  button:hover { border-color: #c7d0da; }
+  button.blue { background: var(--blue); border-color: var(--blue); color: #fff; }
+  button.blue:hover { background: var(--blue-dark); }
+  button.green { background: var(--green); border-color: var(--green); color: #fff; }
+  button.green:hover { background: var(--green-dark); }
+  button:disabled { opacity: .55; cursor: default; }
+  .hint { color: var(--muted); font-size: 12px; margin-top: 6px; }
+  .progress { display: flex; gap: 10px; align-items: flex-start; }
+  .spinner { width: 16px; height: 16px; border: 2px solid var(--blue-soft); border-top-color: var(--blue); border-radius: 50%; animation: spin .8s linear infinite; flex: none; margin-top: 2px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  ol.steps { margin: 6px 0 0; padding-left: 18px; color: var(--muted); }
   ol.steps li.active { color: var(--ink); font-weight: 600; }
-  .muted { color: var(--muted); }
+  .status { padding: 9px 11px; border-radius: 8px; white-space: pre-wrap; margin-bottom: 10px; background: var(--soft); }
+  .status.ok { background: var(--green-soft); color: var(--green); }
+  .status.warn { background: var(--warn-soft); color: var(--warn); }
+  .status.bad { background: var(--bad-soft); color: var(--bad); }
+  .result-name { font-weight: 700; font-size: 14px; }
+  ol.howto { margin: 6px 0 0; padding-left: 18px; color: var(--muted); }
+  ol.howto b { color: var(--ink); }
   details { margin-top: 10px; }
-  pre { max-height: 220px; overflow: auto; background: #f6f8fa; padding: 8px; border-radius: 6px; font-size: 11px; }
+  summary { cursor: pointer; color: var(--blue); font-weight: 600; }
+  pre { max-height: 240px; overflow: auto; background: var(--soft); border: 1px solid var(--line); padding: 8px; border-radius: 8px; font-size: 11px; margin: 8px 0 0; }
   [hidden] { display: none !important; }
 </style>
 </head>
 <body>
-  <h1>CAD AI</h1>
-  <p class="sub">Describe a part; it is built, checked and added to this Part Studio as an editable custom feature.</p>
+  <header>
+    <div class="mark">fs</div>
+    <div>
+      <h1>CAD AI</h1>
+      <p class="sub">Describe a part, get a checked custom feature.</p>
+    </div>
+    <a class="site-link" href="https://cad-ai-0o9s.onrender.com/" target="_blank" rel="noopener">Full site ↗</a>
+  </header>
 
-  <div id="connect-box" class="row" hidden>
-    <span class="grow muted" id="connect-text">Connect your Onshape account so parts can be added to your documents.</span>
-    <button id="connect-btn" class="primary">Connect Onshape</button>
+  <div class="card">
+    <label class="title" for="prompt" id="prompt-label">What should it make?</label>
+    <textarea id="prompt" placeholder="e.g. a pillow block bearing housing, 120 x 35 x 15 mm base with two mounting slots and a 40 mm bore"></textarea>
+    <div class="chips" id="chips">
+      <button class="chip" type="button">a round flange 80 mm across with 4 bolt holes</button>
+      <button class="chip" type="button">a phone stand 80 mm wide</button>
+      <button class="chip" type="button">a spur gear, 24 teeth, module 2</button>
+    </div>
+    <div id="url-box" hidden>
+      <label class="title" for="target-url" style="margin-top:10px">Part Studio address</label>
+      <input id="target-url" placeholder="https://cad.onshape.com/documents/.../w/.../e/...">
+      <div class="hint">Only needed for "Add to this Part Studio" outside Onshape.</div>
+    </div>
+    <div class="row">
+      <button id="generate-btn" class="blue grow">Generate</button>
+      <button id="new-btn" hidden>New part</button>
+    </div>
+    <div class="hint">Ctrl + Enter to generate. Sizes in mm or inches. Usually 20 to 90 seconds.</div>
   </div>
 
-  <div id="url-box" hidden>
-    <label class="muted" for="target-url">Part Studio address (open it in Onshape and copy the address bar):</label>
-    <input id="target-url" placeholder="https://cad.onshape.com/documents/.../w/.../e/...">
+  <div class="card" id="progress-card" hidden>
+    <div class="progress">
+      <div class="spinner"></div>
+      <div class="grow">
+        <div id="progress-text">Making your part...</div>
+        <ol class="steps" id="steps"></ol>
+      </div>
+    </div>
   </div>
 
-  <textarea id="prompt" placeholder="e.g. a pillow block bearing housing, 120 x 35 x 15 mm base with two mounting slots and a 40 mm bore"></textarea>
-  <div class="row">
-    <button id="generate-btn" class="primary grow">Generate and add</button>
-    <button id="new-btn" hidden>New part</button>
+  <div class="card" id="result-card" hidden>
+    <div class="status" id="status" hidden></div>
+    <div class="row" id="result-actions" hidden>
+      <button id="copy-btn" class="blue grow">Copy code</button>
+      <button id="insert-btn" class="green grow" hidden>Add to this Part Studio</button>
+    </div>
+    <ol class="howto" id="howto" hidden>
+      <li>Add a <b>Feature Studio</b> tab (the <b>+</b> at the bottom left).</li>
+      <li>Select everything in it (<b>Ctrl+A</b>) and paste (<b>Ctrl+V</b>).</li>
+      <li>Back in the Part Studio, the feature is at the right end of the toolbar.</li>
+    </ol>
+    <div class="hint" id="insert-hint" hidden>"Add to this Part Studio" asks you to sign in to Onshape the first time.</div>
+    <details id="code-box" hidden>
+      <summary>Show the FeatureScript</summary>
+      <pre id="code"></pre>
+    </details>
   </div>
-  <ol class="steps" id="steps" hidden></ol>
-  <div class="status" id="status" hidden></div>
-  <div class="row" id="retry-row" hidden>
-    <button id="insert-btn">Add to Part Studio again</button>
-  </div>
-  <details id="code-box" hidden>
-    <summary>FeatureScript</summary>
-    <pre id="code"></pre>
-  </details>
 
 <script src="/onshape-connect.js"></script>
 <script>
@@ -84,44 +140,47 @@
     setInterval(() => hello('keepAlive'), 4 * 60 * 1000);
   }
 
-  const setStatus = (text, kind = '') => { const el = $('status'); el.hidden = !text; el.textContent = text; el.className = `status ${kind}`; };
-  const destination = () => (target.documentId && target.elementId ? target : onshape.parseUrl($('target-url').value));
-  const refreshConnect = () => { $('connect-box').hidden = !configured || Boolean(onshape.grant()); };
-
-  $('url-box').hidden = Boolean(target.documentId && target.elementId);
-  const savedUrl = localStorage.getItem('cadAiOnshapeTarget');
-  if (savedUrl && !$('url-box').hidden) $('target-url').value = savedUrl;
-  $('target-url').addEventListener('change', () => localStorage.setItem('cadAiOnshapeTarget', $('target-url').value.trim()));
-
-  onshape.status().then(value => {
-    configured = value;
-    refreshConnect();
-    if (!configured) setStatus('The Onshape connection is not set up on this server yet, so parts come out as code to paste into a Feature Studio.', 'warn');
-  });
-  onshape.onChange(refreshConnect);
-
-  $('connect-btn').onclick = async () => {
-    setStatus('Finish signing in to Onshape in the window that opened.');
-    try {
-      await onshape.connect();
-      setStatus('Connected to Onshape.', 'ok');
-      if (last?.code) insert();
-    } catch (err) {
-      setStatus(err.message, 'bad');
-    }
+  const setStatus = (text, kind = '') => {
+    const el = $('status');
+    el.hidden = !text;
+    el.textContent = text;
+    el.className = `status ${kind}`;
+    if (text) $('result-card').hidden = false;
   };
+  const destination = () => (target.documentId && target.elementId ? target : onshape.parseUrl($('target-url').value));
+
+  // Copy and paste needs no sign-in and makes no Onshape API calls. "Add to this Part Studio"
+  // is there when the server has the Onshape app set up; it signs in on its first click.
+  const showActions = () => {
+    const canAdd = configured && !readOnly && Boolean(last?.code);
+    $('result-actions').hidden = !last?.code;
+    $('howto').hidden = !last?.code;
+    $('insert-btn').hidden = !canAdd;
+    $('insert-hint').hidden = !canAdd || Boolean(onshape.grant());
+    $('url-box').hidden = !canAdd || Boolean(target.documentId && target.elementId);
+  };
+
+  const savedUrl = localStorage.getItem('cadAiOnshapeTarget');
+  if (savedUrl) $('target-url').value = savedUrl;
+  $('target-url').addEventListener('change', () => localStorage.setItem('cadAiOnshapeTarget', $('target-url').value.trim()));
+  onshape.status().then(value => { configured = value; showActions(); });
+  onshape.onChange(showActions);
+
+  document.querySelectorAll('#chips .chip').forEach(chip => {
+    chip.onclick = () => { $('prompt').value = chip.textContent; $('prompt').focus(); };
+  });
 
   function watch(progressId) {
     const list = $('steps');
-    list.hidden = false;
     list.replaceChildren();
+    $('progress-card').hidden = false;
     let stopped = false;
     const poll = async () => {
       if (stopped) return;
       try {
         const p = await (await fetch(`/progress/${progressId}`)).json();
         const steps = (p.steps || []).filter(step => step !== 'Done');
-        list.replaceChildren(...steps.slice(-6).map((step, i, all) => {
+        list.replaceChildren(...steps.slice(-5).map((step, i, all) => {
           const li = document.createElement('li');
           li.textContent = step;
           if (i === all.length - 1) li.className = 'active';
@@ -131,7 +190,7 @@
       if (!stopped) setTimeout(poll, 1500);
     };
     poll();
-    return () => { stopped = true; };
+    return () => { stopped = true; $('progress-card').hidden = true; };
   }
 
   // The /generate answer, or the copy the server keeps under the progress id when the
@@ -154,60 +213,95 @@
 
   async function generate() {
     const prompt = $('prompt').value.trim();
-    if (!prompt) return;
+    if (!prompt) { $('prompt').focus(); return; }
     const progressId = `o${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
     const body = session.length ? { prompt, history: session.slice(-4), progressId } : { prompt, progressId };
     $('generate-btn').disabled = true;
-    $('retry-row').hidden = true;
-    setStatus('Making your part (usually 20 to 90 seconds)...');
+    $('generate-btn').textContent = 'Generating...';
+    $('result-card').hidden = true;
     const stop = watch(progressId);
     try {
       const { ok, data } = await answerFor(fetch('/generate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }), progressId);
-      if (!ok || !data.code) throw new Error(data.error || 'Could not make a part that builds.');
+      if (!ok || !data.code) throw new Error(data.error || 'Could not make a part that builds. Try again, or describe it in more detail.');
       last = data;
       if (!String(data.generationMode || '').startsWith('edit')) session = [];
       if (data.generationMode !== 'edit_not_applied') session = [...session, { prompt, code: data.code, featureName: data.featureName, featureLabel: data.featureLabel }].slice(-6);
       $('code').textContent = data.code;
       $('code-box').hidden = false;
+      $('code-box').open = false;
       $('new-btn').hidden = false;
       $('prompt').value = '';
-      $('prompt').placeholder = 'Describe a change to this part, or press "New part".';
-      const caution = (data.warnings || []).find(w => /^(Check this part|This part leaves out|The AI's attempts kept)/.test(w));
-      setStatus(`Made "${data.featureLabel}".${caution ? ` ${caution}` : ''}`, caution ? 'warn' : 'ok');
-      await insert();
+      $('prompt-label').textContent = 'Change it, or describe a new part';
+      $('prompt').placeholder = 'e.g. "make it 20 mm taller" or "add two more holes"';
+      const caution = (data.warnings || []).find(w => /^(Check this part|This part leaves out|The AI's attempts kept|The AI's own design)/.test(w));
+      setStatus(`Made "${data.featureLabel}".${caution ? `\n${caution}` : ''}`, caution ? 'warn' : 'ok');
+      showActions();
+      // Already signed in: add it right away, as before.
+      if (configured && !readOnly && onshape.grant() && destination()) await insert();
     } catch (err) {
       setStatus(err.message, 'bad');
+      showActions();
     } finally {
       stop();
-      $('steps').hidden = true;
       $('generate-btn').disabled = false;
+      $('generate-btn').textContent = 'Generate';
     }
+  }
+
+  async function copyCode() {
+    if (!last?.code) return;
+    const done = () => { $('copy-btn').textContent = 'Copied'; setTimeout(() => { $('copy-btn').textContent = 'Copy code'; }, 2000); };
+    try {
+      await navigator.clipboard.writeText(last.code);
+      return done();
+    } catch { /* the clipboard API can be blocked inside Onshape's frame */ }
+    const area = document.createElement('textarea');
+    area.value = last.code;
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    document.body.appendChild(area);
+    area.select();
+    const copied = document.execCommand('copy');
+    area.remove();
+    if (copied) return done();
+    // Last resort: show the code selected, for Ctrl+C.
+    $('code-box').open = true;
+    const range = document.createRange();
+    range.selectNodeContents($('code'));
+    getSelection().removeAllRanges();
+    getSelection().addRange(range);
+    $('copy-btn').textContent = 'Press Ctrl+C';
   }
 
   async function insert() {
     if (!last?.code) return;
-    const before = $('status').textContent;
-    const kind = $('status').className.replace('status', '').trim();
-    if (!configured) { setStatus(`${before}\nCopy the FeatureScript below into a Feature Studio (Ctrl+A, paste), then add the feature from the Part Studio's custom features.`, kind); $('code-box').open = true; return; }
-    if (readOnly) { setStatus(`${before}\nThis is a version, not a workspace: open the workspace to add parts. The code is below.`, 'warn'); return; }
+    const head = `Made "${last.featureLabel}".`;
     const where = destination();
-    if (!where) { setStatus(`${before}\nPaste the address of the Part Studio to add the part to (above), then press "Add to Part Studio again".`, 'warn'); $('retry-row').hidden = false; return; }
-    // A popup only opens from a click, so without a connection the user presses Connect.
-    if (!onshape.grant()) { setStatus(`${before}\nPress "Connect Onshape" above, and the part will be added.`, kind); refreshConnect(); return; }
-    setStatus(`${before}\nAdding it to your Part Studio...`, kind);
+    if (!where) { setStatus(`${head}\nPaste the Part Studio's address above, then press "Add to this Part Studio" again.`, 'warn'); $('url-box').hidden = false; return; }
+    $('insert-btn').disabled = true;
+    $('insert-btn').textContent = onshape.grant() ? 'Adding...' : 'Sign in to Onshape in the new window...';
     try {
       const data = await onshape.insert({ code: last.code, name: last.featureLabel, target: where });
-      setStatus(`${before}\n${data.message}`, data.ok ? (kind === 'warn' ? 'warn' : 'ok') : 'bad');
-      $('retry-row').hidden = data.ok;
+      setStatus(`${head}\n${data.message}`, data.ok ? 'ok' : 'bad');
     } catch (err) {
-      setStatus(`${before}\n${err.message}`, 'bad');
-      $('retry-row').hidden = false;
+      setStatus(`${head}\n${err.message} You can still copy the code.`, 'bad');
+    } finally {
+      $('insert-btn').disabled = false;
+      $('insert-btn').textContent = 'Add to this Part Studio';
+      showActions();
     }
   }
 
   $('generate-btn').onclick = generate;
+  $('copy-btn').onclick = copyCode;
   $('insert-btn').onclick = insert;
-  $('new-btn').onclick = () => { session = []; last = null; $('new-btn').hidden = true; $('code-box').hidden = true; $('prompt').placeholder = 'Describe a new part'; setStatus(''); };
+  $('new-btn').onclick = () => {
+    session = []; last = null;
+    $('new-btn').hidden = true; $('result-card').hidden = true; $('code-box').hidden = true;
+    $('prompt-label').textContent = 'What should it make?';
+    $('prompt').placeholder = 'Describe a new part';
+    setStatus(''); showActions(); $('prompt').focus();
+  };
   $('prompt').addEventListener('keydown', event => { if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) generate(); });
 })();
 </script>

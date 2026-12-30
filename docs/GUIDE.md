@@ -53,7 +53,7 @@ Think of it as an AI drafter with a strict engineer checking every drawing befor
 | **Boolean** | Combining solids. **Union** joins them into one, **subtraction** cuts one out of another (that's how holes are made). |
 | **Body / part** | One solid object. A good result is usually exactly one. |
 | **Prompt** | What you type to describe the part. |
-| **LLM** | Large language model, the AI that writes the code (Gemini or a Groq model here). |
+| **LLM** | Large language model, the AI that writes the code (a free hosted model; which ones, and why, is in the [complete documentation](COMPLETE_DOCUMENTATION.md)). |
 | **Test build** | Running the FeatureScript to see if it really makes a part. |
 | **FS-Lite** | A fast FeatureScript interpreter (someone else's open-source project) used for one of the test builds. |
 | **The simulator (fs_sim)** | The other test build. It runs Onshape's *own* standard library code on a free CAD engine, so its errors match Onshape's. |

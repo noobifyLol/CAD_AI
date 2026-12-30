@@ -6,7 +6,7 @@ Describe a part in plain English and get an Onshape custom feature that actually
 
 *All eight built in a real Onshape Part Studio, each as one clean solid. Pictured in November 2026. The flange is the AI's adaptation of a library example, the keyed gear came from the gear builder of that time (straight-sided teeth; it has been replaced by a real involute one), and the rest are features from the example library.*
 
-🌐 [Live site](https://cad-ai-0o9s.onrender.com) · 📘 [Plain-language guide to the whole project](docs/GUIDE.md) · 📄 [FeatureScript submission packet (PDF)](CAD_AI_FeatureScript_Submission.pdf)
+🌐 [Live site](https://cad-ai-0o9s.onrender.com) · 📘 [Plain-language guide to the whole project](docs/GUIDE.md) · 📚 [Complete documentation and project history](docs/COMPLETE_DOCUMENTATION.md) · 📄 [FeatureScript submission packet (PDF)](CAD_AI_FeatureScript_Submission.pdf)
 
 ⚠️ Research prototype. Always check a generated part before you use it for anything real.
 
@@ -43,13 +43,9 @@ The raw downloads live in git-ignored folders (`.text2cad/`, `.datasets/`), and 
 
 ## Models
 
-| Role | Model |
-| --- | --- |
-| Writes and fixes the code | Gemini 2.5 Flash (free key), with Groq's `gpt-oss-120b` and `qwen3.8-27b` as backups |
-| Reads sizes and counts from the prompt | The same AI, with a rule-based reader ([promptDimensions.js](promptDimensions.js)) when no AI is available |
-| Optional shape generator | Text2CAD, trained on DeepCAD, predicts sketch and extrude steps that [deepcadCompiler.js](deepcadCompiler.js) turns into FeatureScript |
+CAD AI runs on free hosted AI models through any OpenAI-compatible provider (see Settings below), and the checks above decide what gets returned, not the model. A rule-based reader ([promptDimensions.js](promptDimensions.js)) pulls sizes and counts from the prompt when no AI is available, and the optional Text2CAD generator predicts sketch and extrude steps that [deepcadCompiler.js](deepcadCompiler.js) turns into FeatureScript.
 
-Any OpenAI-compatible provider can be added in front of these (see Settings below).
+Which models the project has used, and why each one was replaced, is in the [complete documentation](docs/COMPLETE_DOCUMENTATION.md).
 
 ## Results
 
@@ -125,7 +121,7 @@ Or skip the copying: **Send to Onshape** adds the feature straight into a Part S
 
 ### CAD AI inside Onshape (the Onshape app)
 
-The site also runs as a panel inside a Part Studio (`/onshape`): type a prompt, and the part is generated, checked and added to the Part Studio as an editable custom feature. Each user connects their own Onshape account (OAuth), and the site only creates a Feature Studio and adds one feature in the document they have open. Nothing is stored on the server: the user's sign-in travels in an encrypted token their browser keeps (`onshapeApp.js`).
+The site also runs as a panel inside a Part Studio (`/onshape`): type a prompt, and the part is generated and checked. Then either **Copy code** and paste it into a Feature Studio (no sign-in, no Onshape API calls), or **Add to this Part Studio** in one click. The first click asks the user to sign in to their own Onshape account (OAuth), and the site only creates a Feature Studio and adds one feature in the document they have open. Nothing is stored on the server: the user's sign-in travels in an encrypted token their browser keeps (`onshapeApp.js`).
 
 To turn it on (free):
 
@@ -313,7 +309,7 @@ FeatureScript gotchas the AI is taught:
 | [datasetReferences.js](datasetReferences.js), [deepcadLibrary.js](deepcadLibrary.js) | Real parts from DeepCAD and BenchCAD |
 | [deepcadCompiler.js](deepcadCompiler.js), [deepcadService.js](deepcadService.js), [hf_space/](hf_space/) | The DeepCAD / Text2CAD generator |
 | [data/](data/) | Knowledge rows, dataset summaries, part libraries, examples |
-| [docs/](docs/) | Research notes for the AI and pictures for this page |
+| [docs/](docs/) | The guide, the complete documentation and project history, research notes for the AI and pictures for this page |
 | [public/](public/) | The web page |
 | [scripts/](scripts/) | Setup, tests and data tools |
 | [supabase/](supabase/) | Database migrations |

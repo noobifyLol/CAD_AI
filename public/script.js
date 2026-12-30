@@ -14,23 +14,15 @@ function setStatus(id, msg, type) {
 }
 
 async function loadRuntimeConfig() {
-  const label = document.getElementById('powered-by-label');
-  if (!label) return;
-
+  // The header says what the site does, not which AI model is behind it (the models change;
+  // docs/COMPLETE_DOCUMENTATION.md has the history).
   try {
     const response = await fetch('/health');
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || 'Health check failed');
-
-    const provider = data?.models?.provider || 'Groq';
-    const textModel = data?.models?.text || 'meta-llama/llama-4-scout-17b-16e-instruct';
-    const vision = data?.models?.vision ? ' + Groq Vision' : '';
-    label.textContent = `${provider} ${textModel}${vision}`;
     runtimeConfig = data;
     updateEngineHint();
-  } catch {
-    label.textContent = 'Groq text + Groq Vision';
-  }
+  } catch { /* the page works without it */ }
 }
 
 let runtimeConfig = null;
