@@ -298,6 +298,12 @@ My first tries edited the Onshape document through the API from a C++ program. M
 ![Nine parts built by the current version: a round flange, a mounting plate, a tilted phone stand, a laptop stand, a spoked wheel, a bottle, a speaker, a NEMA 17 L-bracket and a crankshaft](images/finished_parts_dec_2026.png)
 *Parts from the December 2026 version, each one built as a single solid by the simulator that runs Onshape's own standard library. The flange and the plate came from the live site at exactly the sizes in the prompt. The phone stand is the converted BenchCAD stand, with its back tilted about 16 degrees. The laptop stand was set to 250 mm wide. The rest are hand-checked examples.*
 
+![The CAD AI panel open beside a Part Studio, with a Phone Stand feature built as one part and its dialog listing 16 sizes such as Base Width 3.15 in and Back Height 3.9 in](images/history/2026-12-30_onshape_panel_phone_stand.png)
+*December 30: this is what it can do now. I clicked "a phone stand 80 mm wide" in the CAD AI panel inside Onshape, and it added a phone stand as one part, 3.15 in (80 mm) wide, with 16 sizes I can change in the dialog. No copying, no pasting, no API keys.*
+
+![A Detailed Book feature in Onshape with Block Width 5.5 in, Block Height 8.5 in, Block Depth 1.3 in, Cover Thickness 0.1 in and Spine Radius 0.75 in, next to the CAD AI panel](images/history/2026-12-30_onshape_panel_book.png)
+*Also December 30: a book from the panel, with the page block, both covers and its sizes in the dialog. It's basically the final product, but it's not perfect. The book has no back side (the spine isn't there), so there's still room to improve.*
+
 ![Eight parts built in a real Onshape Part Studio: a gear, a bolt circle flange, a spoked wheel, a mug, a knurled knob, a hex bolt, a bottle and a pen](images/onshape_parts.jpg)
 *November 2026, in a real Onshape Part Studio: eight features, each one a clean solid.*
 
