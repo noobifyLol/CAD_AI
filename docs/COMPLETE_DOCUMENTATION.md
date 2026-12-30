@@ -35,6 +35,19 @@ The project went through four big shifts:
 3. **Check everything before returning it (October and November).** Every attempt is test-built offline, inspected for design mistakes and sent back to the AI with specific notes. Real dataset parts replaced hand-written templates.
 4. **Datasets first, inside Onshape (December).** The AI picks from hand-checked examples, standard parts and the DeepCAD library before writing anything new, and a CAD AI panel runs inside Onshape's Part Studios.
 
+### Every version, one line each
+
+| Version | When | How a part got made | What it taught |
+| --- | --- | --- | --- |
+| 1. C++ bridge | April 9 to 20 | A C++ program on the author's computer called the AI and built features in the document through Onshape's API (API keys, HMAC) | Hand-built API requests fail in many small ways, and a program on a home computer cannot serve other people |
+| 2. JavaScript relay | April 20 to May 1 | A Node server polled a Variable Studio for prompts (OAuth) and wrote FeatureScript back into the user's Feature Studio | Prompts kept inside a file the AI rewrites get lost; the AI's code rarely built |
+| 3. Website | May 2 to 8 | The user types on the website and copies the FeatureScript into Onshape; templates for simple shapes | Copy and paste avoids API limits; templates do not cover real requests |
+| 4. Learning loop | May 9 to 22 | The AI writes the code with context from a Supabase memory ranked by a small neural network, which learns from feedback | Feedback picks better context, but the code still fails in Onshape |
+| 5. Groq first, many keys | May 23 to September | Several Groq keys per request: understand, gather, write candidates, judge, repair, simplify | A static checker cannot tell whether code builds or makes the right shape |
+| 6. Test-build loop | October | Every attempt test-built offline (FS-Lite, then the simulator), errors fed back with the failing line | Building the code is the only real check |
+| 7. Real parts and design checks | November | Free providers in front of Groq, design checks on the built part, dataset references, exact standard parts, an involute gear generator | Real designs beat the AI's guesses for named parts |
+| 8. Datasets first, inside Onshape | December | The AI chooses from the datasets first, a plan compiler for new parts, exact stated sizes, the Onshape panel with Copy code or one-click add | The current version (section 2) |
+
 ---
 
 ## 2. How it works today
@@ -294,6 +307,24 @@ The first attempts edited the Onshape document through the API from a C++ progra
 ---
 
 ## 5. AI models over time
+
+### Models in use now (December 30, 2026)
+
+From the live site's health check (`/health`) on December 30, 2026. All are free tiers.
+
+| Job | Model | Provider |
+| --- | --- | --- |
+| Writing FeatureScript, repairing it, writing build plans, and choosing from the datasets | Gemini 2.5 Flash first; if Gemini is busy, paused or out of quota, Groq takes the call | Google (OpenAI-compatible API) |
+| Writing and repairing FeatureScript (Groq side) | `openai/gpt-oss-120b`, falling back to `openai/gpt-oss-20b`, then `qwen/qwen3.8-27b` | Groq |
+| Reading sizes and the design brief from the prompt | `openai/gpt-oss-120b`, with a rule-based reader ([promptDimensions.js](../promptDimensions.js)) when no AI answers | Groq |
+| Quick extraction steps | `openai/gpt-oss-20b` | Groq |
+| General text and the last fallback | `qwen/qwen3.8-27b` | Groq |
+| Reading sketches and photos (Images tab) | `meta-llama/llama-4-scout-17b-16e-instruct` | Groq |
+| Optional shape generator (DeepCAD model in the Generator menu) | Text2CAD, trained on DeepCAD | Runs on Modal |
+
+The site uses 9 Groq keys (one per stage) and makes 3 candidates per request. None of these models decides on its own what is returned: every answer is test-built by the simulator (on Modal), design-checked and compared with the datasets first (section 2). Many requests never reach a model at all: exact standard parts, hand-checked examples and spur gears come straight from the datasets and the gear generator.
+
+### How the models changed
 
 | When | Model or provider | Used for | Why it changed |
 | --- | --- | --- | --- |
