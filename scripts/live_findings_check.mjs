@@ -306,6 +306,42 @@ isLength(definition.thickness, { (inch) : [0.005, 0.06, 1.0] } as LengthBoundSpe
   check('a sketch line at 15 degrees passes', statedTiltFeedback(p, 'skLineSegment(sk, "l", { "start" : vector(0, 0) * inch, "end" : vector(1.0718, 4) * inch });') === null);
 }
 
+{
+  // December 31 test run: holes, sizes and edits.
+  const { requestedHoleCount, statedOverallFeedback, looksLikeEditRequest } = await import('../ai.js');
+  check('"four 6 mm holes" is 4 holes', requestedHoleCount('Plate 100 x 60 x 5 mm, four 6 mm holes') === 4);
+  check('"4 countersunk holes" is 4 holes', requestedHoleCount('L bracket, 60 x 40 x 5 mm, 4 countersunk holes') === 4);
+  check('"six 10 mm holes on a 90 mm circle" is 6 holes', requestedHoleCount('Pipe flange, 120 mm, 12 mm thick, six 10 mm holes on a 90 mm circle, 40 mm bore') === 6);
+  check('"holes every 0.5 in" on a 12 in tube is 23 holes', requestedHoleCount('2 x 1 in box tube, 12 in long, holes every 0.5 in') === 23);
+  check('a size is not a hole count', requestedHoleCount('a plate with 6 mm holes') === null && requestedHoleCount('a 2 x 1 in tube with holes') === null);
+  const bbox = (x, y, z) => ({ metrics: { bbox_mm: [0, 0, 0, x, y, z] } });
+  check('a correct 2 x 1 in box tube 12 in long passes the size check', statedOverallFeedback('2 x 1 in box tube, 12 in long, holes every 0.5 in', bbox(50.8, 25.4, 304.8)) === null);
+  check('a box tube the wrong length is flagged', /overall/.test(statedOverallFeedback('2 x 1 in box tube, 12 in long', bbox(50.8, 25.4, 100)) || ''));
+  check('an L bracket with 60 and 40 mm legs in 5 mm stock passes', statedOverallFeedback('L bracket, 60 x 40 x 5 mm, 4 countersunk holes', bbox(60, 30, 40)) === null);
+  check('a plate 100 x 60 x 5 still needs all three sizes', /overall/.test(statedOverallFeedback('Plate 100 x 60 x 5 mm', bbox(100, 60, 10)) || '') && statedOverallFeedback('Plate 100 x 60 x 5 mm', bbox(100, 60, 5)) === null);
+  check('"the holes are missing, add them" edits the open part', looksLikeEditRequest('the holes are missing, add them') && looksLikeEditRequest('you forgot the handle'));
+  check('a new part is still a new part', !looksLikeEditRequest('a black water bottle with a hinge cap') && !looksLikeEditRequest('a box tube 2 x 1 in with holes'));
+}
+
+{
+  const { holeRadiusFeedback, statedOverallFeedback } = await import('../ai.js');
+  const { snapDefaultsToStatedSizes } = await import('../promptDimensions.js');
+  const p = 'Plate 100 x 60 x 5 mm, four 6 mm holes';
+  check('a 6 mm hole radius for 6 mm holes is flagged', /half the stated hole size/.test(holeRadiusFeedback(p, 'isLength(definition.holeRadius, { (inch) : [0.01, 0.23598, 1] } as LengthBoundSpec);') || ''));
+  check('a 3 mm hole radius for 6 mm holes passes', holeRadiusFeedback(p, 'isLength(definition.holeRadius, { (inch) : [0.01, 0.11811, 1] } as LengthBoundSpec);') === null);
+  check('a hole radius is not snapped to the hole diameter', snapDefaultsToStatedSizes('isLength(definition.holeRadius, { (inch) : [0.01, 0.23598, 1] } as LengthBoundSpec);', p).snapped.length === 0);
+  check('a hole radius near half the hole size snaps to it', snapDefaultsToStatedSizes('isLength(definition.holeRadius, { (inch) : [0.01, 0.1175, 1] } as LengthBoundSpec);', p).snapped[0]?.to === 0.11811);
+  const flat = statedOverallFeedback('L bracket, 60 x 40 x 5 mm, 4 countersunk holes', { metrics: { bbox_mm: [0, 0, 0, 60, 40, 5] } });
+  check('a flat L bracket is flagged', /flat/.test(flat || ''));
+}
+
+{
+  const { solidTubeFeedback } = await import('../ai.js');
+  const p = '2 x 1 in box tube, 12 in long, holes every 0.5 in';
+  check('a solid bar offered as a box tube is flagged', /solid/.test(solidTubeFeedback(p, { metrics: { bbox_mm: [0, 0, 0, 304.8, 50.8, 25.4], volume_mm3: 383838 } }) || ''));
+  check('a hollow box tube passes', solidTubeFeedback(p, { metrics: { bbox_mm: [0, 0, 0, 304.8, 50.8, 25.4], volume_mm3: 135000 } }) === null);
+}
+
 if (failures) { console.log(`\n${failures} LIVE FINDINGS CHECK(S) FAILED`); process.exit(1); }
 console.log('\nALL LIVE FINDINGS CHECKS PASSED');
 process.exit(0);

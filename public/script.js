@@ -13,6 +13,14 @@ function setStatus(id, msg, type) {
   el.className = `status show ${type}`;
 }
 
+// Usage counts (visits, copies, parts added to Onshape) for the site's own stats page. Nothing
+// about the prompt or the person is sent; signed-in users are counted as signed in.
+function countUsage(kind) {
+  try {
+    fetch('/usage', { method: 'POST', headers: getAuthHeaders(), body: JSON.stringify({ kind, page: 'site' }), keepalive: true }).catch(() => {});
+  } catch { /* counting must never get in the way */ }
+}
+
 async function loadRuntimeConfig() {
   // The header says what the site does, not which AI model is behind it (the models change;
   // docs/COMPLETE_DOCUMENTATION.md has the history).
@@ -311,6 +319,7 @@ async function copyCode(outputId) {
   const text = document.getElementById(outputId).textContent;
   await navigator.clipboard.writeText(text);
   showCopyToast();
+  countUsage('copy');
 
   const generationId = outputGenerationIds[outputId];
   if (generationId) {
@@ -548,7 +557,7 @@ async function generate() {
   }
   // A follow-up on the current part is an edit: send the part so the AI changes it.
   const progressId = `p${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
-  const body = partSession.length ? { prompt, history: partSession.slice(-4), progressId } : { prompt, progressId };
+  const body = partSession.length ? { prompt, history: partSession.slice(-4), progressId, source: 'site' } : { prompt, progressId, source: 'site' };
   const stopProgress = watchProgress(progressId);
 
   const btn = document.getElementById('gen-btn');
@@ -661,6 +670,7 @@ function watchProgress(progressId) {
   if (!list) return () => {};
   let stopped = false;
   let shown = [];
+  const openSteps = new Set(); // steps the user expanded stay expanded as new ones arrive
   list.replaceChildren();
   list.hidden = false;
   const render = (steps, finished) => {
@@ -668,9 +678,26 @@ function watchProgress(progressId) {
     shown = steps;
     list.replaceChildren(...steps.filter(step => step !== 'Done').map((step, index, all) => {
       const item = document.createElement('li');
-      item.textContent = step;
-      if (/^Found a problem|^Fixing/.test(step)) item.className = 'problem';
-      else if (index === all.length - 1 && !finished) item.className = 'active';
+      const text = document.createElement('span');
+      text.className = 'step-text';
+      text.textContent = step;
+      item.append(text);
+      if (/^Found a problem|^Fixing/.test(step)) item.classList.add('problem');
+      else if (index === all.length - 1 && !finished) item.classList.add('active');
+      // Long steps (the problem the test build found) show two lines; a click shows all of it.
+      if (step.length > 140) {
+        const more = document.createElement('span');
+        more.className = 'step-more';
+        more.textContent = openSteps.has(step) ? 'less' : 'more';
+        item.append(more);
+        item.classList.add('long');
+        if (openSteps.has(step)) item.classList.add('open');
+        item.onclick = () => {
+          if (openSteps.has(step)) openSteps.delete(step); else openSteps.add(step);
+          item.classList.toggle('open');
+          more.textContent = item.classList.contains('open') ? 'less' : 'more';
+        };
+      }
       return item;
     }));
   };
@@ -981,6 +1008,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   document.getElementById('gen-engine')?.addEventListener('change', updateEngineHint);
   loadRuntimeConfig();
+  countUsage('visit');
 
   // Restore auth state on load
   authInit();
@@ -1183,6 +1211,7 @@ async function sendToOnshape() {
     const label = partSession[partSession.length - 1]?.featureLabel || '';
     const result = await onshape.insert({ code, name: label, target });
     setStatus('gen-status', result.message, result.ok ? 'ok' : 'error');
+    if (result.ok) countUsage('add_to_onshape');
   } catch (e) {
     if (/not a Part Studio|Open a Part Studio|404/.test(e.message)) localStorage.removeItem('cadAiOnshapeTarget');
     setStatus('gen-status', `Could not send to Onshape: ${e.message}`, 'error');

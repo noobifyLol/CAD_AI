@@ -1,6 +1,7 @@
 import "dotenv/config";
 import express from "express";
 import { createClient } from "@supabase/supabase-js";
+import { recordUsage, usageStats, usageStatsHtml } from "./usage.js";
 import {
   analyzeImage,
   analyzeImages,
@@ -311,6 +312,39 @@ function rememberResult(progressId, status, body) {
   progressStore.set(progressId, entry);
 }
 
+// Usage counts (usage.js): page visits, copies and "Add to this Part Studio" clicks sent by the
+// pages; parts made and failed attempts are counted in /generate. A visitor sends at most a
+// few dozen of these in 10 minutes; more are ignored.
+const usagePings = new Map();
+app.post("/usage", (req, res) => {
+  const now = Date.now();
+  const key = req.ip || "unknown";
+  const recent = (usagePings.get(key) || []).filter(at => now - at < 10 * 60 * 1000);
+  if (recent.length < 40) {
+    recent.push(now);
+    usagePings.set(key, recent);
+    const kind = String(req.body?.kind || "");
+    if (["visit", "copy", "add_to_onshape"].includes(kind)) {
+      recordUsage(supabase, req, { kind, page: req.body?.page === "onshape" ? "onshape" : "site", signedIn: Boolean(req.user) });
+    }
+  }
+  if (usagePings.size > 5000) for (const [k, times] of usagePings) if (!times.some(at => now - at < 10 * 60 * 1000)) usagePings.delete(k);
+  res.status(204).end();
+});
+
+// The usage page: /stats?key=<STATS_KEY>. Set STATS_KEY on the server (Render: Environment)
+// to any long random text; without it the page stays off.
+app.get(["/stats", "/stats.json"], async (req, res) => {
+  const key = process.env.STATS_KEY;
+  if (!key) return res.status(404).type("text").send("Usage stats are off. Set STATS_KEY on the server to turn them on, then open /stats?key=<that value>.");
+  if (String(req.query.key || req.get("x-stats-key") || "") !== key) return res.status(403).type("text").send("Wrong or missing key.");
+  const days = Math.max(1, Math.min(366, Number(req.query.days) || 30));
+  const stats = await usageStats(supabase, days);
+  res.set("Cache-Control", "no-store");
+  if (req.path.endsWith(".json")) return res.json(stats);
+  res.type("html").send(usageStatsHtml(stats));
+});
+
 app.post("/generate", async (req, res) => {
   const prompt = String(req.body.prompt || "").trim();
   const history = Array.isArray(req.body.history) ? req.body.history : [];
@@ -340,8 +374,10 @@ app.post("/generate", async (req, res) => {
 
     const result = await progressContext.run(report, () => generateFeatureScript(prompt, { learningContext, history }));
     report("Done");
+    const usagePage = req.body.source === "onshape" ? "onshape" : "site";
     if (!result.code) {
       // Nothing that builds: say so plainly instead of returning a stand-in shape.
+      recordUsage(supabase, req, { kind: "generate_failed", page: usagePage, signedIn: Boolean(req.user) });
       const failure = { error: result.warnings?.[0] || "Could not make a part that builds. Please try again." };
       rememberResult(progressId, 503, failure);
       return res.status(503).json(failure);
@@ -369,10 +405,12 @@ app.post("/generate", async (req, res) => {
       database: generationLog,
     }, 1500)}`);
     const answer = generationResponse(result, generationLog, learningContext, diagnostics);
+    recordUsage(supabase, req, { kind: "generate", page: usagePage, signedIn: Boolean(req.user) });
     rememberResult(progressId, 200, answer);
     res.json(answer);
   } catch (err) {
     console.error("[/generate]", err.message);
+    recordUsage(supabase, req, { kind: "generate_failed", page: req.body?.source === "onshape" ? "onshape" : "site", signedIn: Boolean(req.user) });
     rememberResult(progressId, 500, { error: err.message });
     res.status(500).json({ error: err.message });
   }

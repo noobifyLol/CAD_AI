@@ -392,6 +392,28 @@ export function promptFeatureNames(prompt) {
 }
 
 /**
+ * Hole and bore sizes the prompt states, in inches. They are diameters: "four 6 mm holes",
+ * "a 40 mm bore", "8 mm diameter hole". (A 6 mm hole came out 12 mm across: the AI set the
+ * radius to 6 mm and the snap made it exactly 6.)
+ */
+export function statedHoleDiameters(prompt) {
+  const text = String(prompt || "");
+  const found = new Set();
+  const unit = `(${UNIT_PATTERN})`;
+  const patterns = [
+    new RegExp(`(\\d+(?:\\.\\d+)?)\\s*${unit}\\s+(?:(?:diameter|dia\\.?|wide|round|bolt|mounting|screw|through|clearance|countersunk|counterbored|center|centre)\\s+){0,2}(?:holes?|bores?)\\b`, "gi"),
+    new RegExp(`(?:holes?|bores?)\\s+(?:of\\s+|with\\s+a\\s+)?(\\d+(?:\\.\\d+)?)\\s*${unit}(?:\\s*(?:diameter|dia\\b|across))?`, "gi"),
+  ];
+  for (const re of patterns) {
+    for (const m of text.matchAll(re)) {
+      const inches = UNIT_INCHES[m[2].toLowerCase()];
+      if (inches) found.add(Number(m[1]) * inches);
+    }
+  }
+  return [...found].filter(value => value > 0);
+}
+
+/**
  * Snaps dialog defaults that are within 6 % of a size the prompt states to that exact size. The
  * AI converts millimeters to inches itself and rounds ("8 mm" became 0.31 in = 7.87 mm), or keeps
  * an example's round inch value next to the asked one (a 100 mm flange came out 4 in = 101.6 mm).
@@ -413,9 +435,14 @@ export function snapDefaultsToStatedSizes(code, prompt) {
   // 4 in width set to 100 mm).
   const statedSizes = [...stated].filter(value => value > 0);
   if (!statedSizes.length) return { code, snapped: [] };
-  const sizesFor = name => (/radius|diam|dia$|bore|\br$/i.test(name)
-    ? statedSizes.flatMap(value => [value, value / 2, value * 2])
-    : statedSizes);
+  // A stated hole or bore size is a diameter: a radius box only snaps to half of it.
+  const holeDiameters = statedHoleDiameters(text);
+  const isHoleDiameter = value => holeDiameters.some(d => Math.abs(d - value) < 1e-9);
+  const sizesFor = name => (/radius|\br$/i.test(name)
+    ? statedSizes.flatMap(value => (isHoleDiameter(value) ? [value / 2] : [value, value / 2, value * 2]))
+    : /diam|dia$|bore/i.test(name)
+      ? statedSizes.flatMap(value => (isHoleDiameter(value) ? [value] : [value, value / 2, value * 2]))
+      : statedSizes);
   const snapped = [];
   const out = String(code || "").replace(PARAM_RE, (whole, isCall, kind, name, unit, min, def, max) => {
     if (kind !== "Length" || unit !== "inch") return whole;

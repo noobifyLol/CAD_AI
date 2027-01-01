@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, readdirSync, writeFileSync, mkdirSync } from "node:fs";
-import { applyPromptToExample, parsePromptMeasurements, promptDimsFallback, promptFeatureNames, snapDefaultsToStatedSizes } from "./promptDimensions.js";
+import { applyPromptToExample, parsePromptMeasurements, promptDimsFallback, promptFeatureNames, snapDefaultsToStatedSizes, statedHoleDiameters } from "./promptDimensions.js";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import Groq from "groq-sdk";
@@ -19,7 +19,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 // callback, and reportProgress() calls it from anywhere in the pipeline.
 export const progressContext = new AsyncLocalStorage();
 function reportProgress(message) {
-  try { progressContext.getStore()?.(String(message).slice(0, 200)); } catch { /* progress is best effort */ }
+  try { progressContext.getStore()?.(String(message).slice(0, 1200)); } catch { /* progress is best effort */ }
 }
 
 const DEFAULT_CODE_GENERATION_MODEL = "openai/gpt-oss-120b";
@@ -377,7 +377,9 @@ const EXAMPLE_PRIMITIVES = new Set("box cube block cuboid cylinder plate disc di
 
 export function plainCuratedExample(prompt) {
   // A motor size like "NEMA 17" is part of the name, not a dimension.
-  const text = String(prompt || "").toLowerCase().replace(/\bnema\s*-?\s*\d+\b/g, "nema");
+  // "3 ring binder" is a name too.
+  const text = String(prompt || "").toLowerCase().replace(/\bnema\s*-?\s*\d+\b/g, "nema")
+    .replace(/\b3\s*-?\s*ring\b/g, "three ring").replace(/\b2\s*-?\s*ring\b/g, "two ring");
   if (/\d/.test(text)) return null;
   const asked = text.replace(/[^a-z\s-]/g, " ").split(/[\s-]+/).filter(Boolean).filter(w => !EXAMPLE_FILLER.has(w));
   if (!asked.length || asked.length > 4) return null;
@@ -6613,6 +6615,13 @@ export function looksLikeEditRequest(prompt) {
     return false;
   }
   if (editVerb.test(text)) return true;
+  // Feedback on the part that is open: "the holes are missing, add them", "you forgot the handle",
+  // "it didn't cut the slots". It started a new part before (a box tube came back as a plain box).
+  if (words.length <= 20) {
+    const complaint = /\b(?:is|are)\s+(?:missing|gone|wrong|not there|not cut|too \w+)\b|\b(?:forgot|missed|didn'?t|did not|doesn'?t|does not|don'?t see|there (?:is|are) no|has no|have no|no longer)\b/;
+    const laterEditVerb = new RegExp(String.raw`(?:[,.;]|\band\b|\bso\b|\bplease\b)\s*(?:please\s+)?` + editVerb.source.replace("^", ""));
+    if (complaint.test(text) || laterEditVerb.test(text) || /\b(them|they|these|those)\b/.test(text) && comparative.test(text)) return true;
+  }
   // A long, dimensioned description is a new part even if it says "this" or "more" inside it.
   if (words.length > 30) return namesOldPart.test(text);
   if (/^(a|an|one|two|three|four|five|six|some|another|new)\b/.test(text)) return false;
@@ -6644,7 +6653,7 @@ async function editFeatureScript(prompt, history, requestId) {
   let builtWithProblem = null;
   let feedback = null;
   for (let attempt = 0; attempt < 4; attempt += 1) {
-    reportProgress(attempt === 0 ? "Writing the edit" : `Fixing the edit (attempt ${attempt + 1}): ${String(feedback?.[0] || "").replace(/\s+/g, " ").slice(0, 120)}`);
+    reportProgress(attempt === 0 ? "Writing the edit" : `Fixing the edit (attempt ${attempt + 1}): ${String(feedback?.[0] || "").replace(/\s+/g, " ").slice(0, 900)}`);
     const user = [
       `PART SO FAR (requests, oldest first): ${steps.join(" -> ") || "(unknown)"}`,
       `CHANGE REQUEST: ${prompt}`,
@@ -6674,9 +6683,22 @@ async function editFeatureScript(prompt, history, requestId) {
       if (strict.ok) {
         const bodies = strict.localBuild?.metrics?.bodies || 0;
         const notes = (strict.localBuild?.notes || []).join(" ");
+        // An "edit" that leaves the part exactly as it was ("the holes are missing, add them"
+        // came back as the same tube with no holes, shown as done).
+        const before = baseline.metrics || {};
+        const after = strict.localBuild?.metrics || {};
+        const same = (a, b) => Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) <= 1e-4 * Math.max(Math.abs(a), Math.abs(b), 1);
+        const unchanged = same(before.volume_mm3, after.volume_mm3) && same(before.area_mm2, after.area_mm2);
+        // Holes the original request (or this one) asked for that are still not there.
+        const holesWanted = requestedHoleCount([...steps, prompt].join(". "));
+        const holesShort = holesWanted && Number.isFinite(after.cylinder_faces) && after.cylinder_faces < holesWanted;
         const problem = bodies > baseBodies
           ? `the part now has ${bodies} separate pieces (it had ${baseBodies}). New geometry must attach to the existing body: overlap it and merge (opBoolean UNION or kitMerge), or subtract it if it is a cavity, drawer opening or hole (opBoolean SUBTRACTION or kitCut).`
-          : notes;
+          : unchanged
+            ? `the part is exactly the same as before (same volume and surface area), so "${prompt}" was not applied. Change the geometry itself: add, cut or resize what the request asks for, and check that each cutter actually overlaps the part.${holePlacementHint(steps.join(" "))}`
+            : holesShort
+              ? `the request asks for ${holesWanted} holes, but the part has only ${after.cylinder_faces} round faces, so holes are still missing. Place every hole cutter so it passes through the wall (centered on the wall, longer than it is thick), and remove them all in one kitCut.${holePlacementHint(steps.join(" "))}`
+              : notes;
         if (problem) {
           builtWithProblem = { code: strict.code, reasoning: parsed.reasoning, problem };
           feedback = [`The edit built, but ${problem} Keep everything else the same.`];
@@ -7629,13 +7651,42 @@ function tooSimpleFeedback(prompt, strict) {
 const CONTAINER_WORDS = /\b(mugs?|cups?|bottles?|vases?|bowls?|buckets?|jars?|tumblers?|planters?|flower ?pots?|trash cans?|bins?|lamp ?shades?|glass|pitchers?|jugs?)\b/i;
 const OPENING_WORDS = /\b(holes?|bores?|grilles?|grills?|vents?|perforat\w*|cut-?outs?|openings?|through-holes?)\b/i;
 
+// Holes that belong to something else, not to the part: "rings that hold hole punched paper",
+// "a three-hole punch", "fits a 3-hole binder". These asked for cuts that made no sense.
+function partWordsOnly(prompt) {
+  return String(prompt || "").replace(/\b(?:\d|two|three|four)?[- ]?holes?[- ]punch(?:ed|er)?\b|\bhole[- ]punch(?:ed)?\s+(?:paper|sheets?|pages?)\b|\b(?:\d|two|three)[- ]hole\s+(?:paper|binder|punch)\b/gi, " ");
+}
+
 const COUNT_WORDS = { two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, twelve: 12 };
 /** "a flange with 6 bolt holes" -> 6; null when the prompt gives no count of round holes. */
-function requestedHoleCount(prompt) {
-  const m = String(prompt || "").match(/\b(\d{1,2}|two|three|four|five|six|seven|eight|nine|ten|twelve)\s+(?:round\s+|bolt\s+|mounting\s+|screw\s+|drain(?:age)?\s+|pen\s+|through\s+)?(?:holes|bores)\b/i);
-  if (!m) return null;
-  const value = COUNT_WORDS[m[1].toLowerCase()] || Number(m[1]);
-  return value >= 2 && value <= 64 ? value : null;
+// Between the count and "holes" there can be a size and a few describing words: "four 6 mm holes",
+// "4 countersunk holes", "six 10 mm bolt holes" (all read as no count before, so a plate with one
+// hole and an L bracket with none went out unchecked). A count is never a size itself ("6 mm holes").
+const HOLE_COUNT_RE = new RegExp(String.raw`\b(\d{1,2}|two|three|four|five|six|seven|eight|nine|ten|twelve)\b(?!\s*(?:mm|cm|in\b|inch|"|x\b|×|°|deg))\s+`
+  + String.raw`(?:(?:\d+(?:\.\d+)?\s*(?:mm|cm|in(?:ch(?:es)?)?\b|")\s*(?:diameter\s+|dia\.?\s+|wide\s+)?)|(?:[a-z][a-z-]*\s+)){0,3}(?:holes|bores)\b`, "i");
+// Holes "along" a tube, pipe, channel or rail go across it, through its walls. The AI kept
+// running every cutter down the middle of the tube, inside the hollow, where it cuts nothing.
+function holePlacementHint(prompt) {
+  if (!/\b(tub(?:e|ing)|pipes?|channels?|rails?|extrusions?|beams?|profiles?)\b/i.test(prompt)) return "";
+  return " Holes along a tube or channel go ACROSS it, through its walls: for each hole, a kitRod from one outside face to the opposite one (perpendicular to the length, longer than the tube is wide) at that distance along the length, not a cylinder running down the length inside the hollow.";
+}
+
+export function requestedHoleCount(prompt) {
+  const text = String(prompt || "");
+  const m = text.match(HOLE_COUNT_RE);
+  if (m) {
+    const value = COUNT_WORDS[m[1].toLowerCase()] || Number(m[1]);
+    return value >= 2 && value <= 64 ? value : null;
+  }
+  // "12 in long, holes every 0.5 in": one hole per spacing along the length, not counting the ends.
+  const unit = String.raw`(mm|cm|in(?:ch(?:es)?)?\b|")`;
+  const every = text.match(new RegExp(String.raw`\bholes?\s+(?:every|each|spaced(?:\s+at)?|at)\s+(\d+(?:\.\d+)?)\s*${unit}`, "i"));
+  const long = text.match(new RegExp(String.raw`(\d+(?:\.\d+)?)\s*${unit}\s*(?:long|in length)\b`, "i"));
+  if (every && long) {
+    const value = Math.floor(toMillimeters(long[1], long[2]) / toMillimeters(every[1], every[2]) + 1e-6) - 1;
+    return value >= 2 ? Math.min(value, 64) : null;
+  }
+  return null;
 }
 
 /**
@@ -7728,6 +7779,67 @@ export function countStatedSizes(prompt) {
   return withUnit + bareInCross;
 }
 
+// Parts whose "A x B x C" is a profile or legs and a wall, not the overall box: "L bracket,
+// 60 x 40 x 5 mm" is legs of 60 and 40 in 5 mm stock, "2 x 1 in box tube" is the tube's cross-section.
+const PROFILE_PART = /\b(l[- ]?brackets?|angle(?:\s+(?:brackets?|iron|stock))?|corner brackets?|[luz][- ]?(?:channels?|brackets?|profiles?)|channels?|(?:box|square|rectangular|round)\s+tub(?:e|ing)s?|tub(?:e|ing)s?|pipes?|extrusions?|[it][- ]?beams?|beams?)\b/i;
+
+const BENT_PART = /\b(l[- ]?brackets?|angle brackets?|corner brackets?|angle iron|angle stock|[luz][- ]?(?:channels?|brackets?|profiles?)|channels?)\b/i;
+
+/**
+ * A hole radius box set to the hole's stated diameter: "four 6 mm holes" came out 12 mm across.
+ */
+export function holeRadiusFeedback(prompt, code) {
+  const diameters = statedHoleDiameters(prompt);
+  if (!diameters.length) return null;
+  const re = /isLength\s*\(\s*definition\.(\w*(?:hole|bore|bolt|screw|pin)\w*(?:radius|Radius|_r|R)\w*|\w*(?:radius|Radius)\w*(?:hole|Hole|bore|Bore)\w*)\s*,\s*\{\s*\((inch|millimeter|centimeter)\)\s*:\s*\[\s*[-\d.]+\s*,\s*([-\d.]+)/g;
+  const perInch = { inch: 1, millimeter: 1 / 25.4, centimeter: 1 / 2.54 };
+  for (const m of String(code || "").matchAll(re)) {
+    const value = Number(m[3]) * perInch[m[2]];
+    const d = diameters.find(dia => Math.abs(value - dia) / dia < 0.04);
+    if (d) {
+      const mm = Math.round(d * 25.4 * 100) / 100;
+      return `The request asks for ${mm} mm holes, which means ${mm} mm across, but ${m[1]} (a radius) defaults to ${mm} mm, so the holes come out ${mm * 2} mm across. Set ${m[1]} to ${mm / 2} mm (half the stated hole size).`;
+    }
+  }
+  return null;
+}
+
+/**
+ * A tube, pipe or tubing that came out solid: a "2 x 1 in box tube" was a solid bar with holes
+ * (97 % of its bounding box). A real tube fills well under 70 %; a solid round rod fills 78 %.
+ */
+export function solidTubeFeedback(prompt, build) {
+  const m = String(prompt || "").match(/\b((?:box|square|rectangular|round)\s+tub(?:e|ing)|tub(?:e|ing)|pipes?)\b/i);
+  if (!m || /\b(test tube|toothpaste|tube of|solid)\b/i.test(prompt)) return null;
+  const box = build?.metrics?.bbox_mm;
+  const volume = build?.metrics?.volume_mm3;
+  if (!Array.isArray(box) || box.length !== 6 || !(volume > 0)) return null;
+  const boxVolume = (box[3] - box[0]) * (box[4] - box[1]) * (box[5] - box[2]);
+  const fill = volume / boxVolume;
+  if (!(boxVolume > 0) || fill < 0.7) return null;
+  return `The request asks for a ${m[1].toLowerCase()}, but the part is solid (it fills ${Math.round(fill * 100)} % of its bounding box), so it is a bar, not a tube. `
+    + "Hollow it through its whole length: cut an inner box (or cylinder) that is the outside size minus two wall thicknesses and runs the full length, open at both ends.";
+}
+
+/** The stated sizes the overall box must show. */
+function sizesToCheck(prompt, want) {
+  let sizes = [...want];
+  // The stock thickness of an L bracket or channel is not one of the overall sizes.
+  if (sizes.length === 3 && PROFILE_PART.test(prompt)) sizes = [...sizes].sort((a, b) => b - a).slice(0, 2);
+  // "2 x 1 in box tube, 12 in long": the length is the third size.
+  const long = String(prompt || "").match(new RegExp(String.raw`(\d+(?:\.\d+)?)\s*${SIZE_UNIT}\s*(?:long|in length)\b`, "i"));
+  if (sizes.length === 2 && long) sizes.push(toMillimeters(long[1], long[2]));
+  return sizes;
+}
+
+/** True when each wanted size matches a different one of the part's three sizes (in any order). */
+function sizesFit(wanted, got) {
+  const near = (value, size) => size >= value * 0.85 && size <= value * 1.18;
+  const tryFrom = (k, used) => k === wanted.length
+    || got.some((size, j) => !used.includes(j) && near(wanted[k], size) && tryFrom(k + 1, [...used, j]));
+  return tryFrom(0, []);
+}
+
 /**
  * The prompt's "W x D x H" against the built part (sorted, so the orientation does not matter).
  * A part built with the worked example's default sizes instead of the asked ones is caught here.
@@ -7737,10 +7849,19 @@ export function statedOverallFeedback(prompt, build) {
   const box = build?.metrics?.bbox_mm;
   if (!want || !Array.isArray(box) || box.length !== 6) return null;
   const got = [box[3] - box[0], box[4] - box[1], box[5] - box[2]].sort((a, b) => b - a);
-  const sorted = [...want].sort((a, b) => b - a);
-  if (!sorted.some((value, k) => got[k] < value * 0.85 || got[k] > value * 1.18)) return null;
+  // "L bracket, 60 x 40 x 5 mm": the smallest size is the stock. A part no thicker than that is a
+  // flat plate, not an L (the second leg was left lying inside the first).
+  if (want.length === 3 && BENT_PART.test(prompt)) {
+    const stock = Math.min(...want);
+    if (got[2] < 2 * stock) {
+      return `The request asks for a ${String(prompt).match(BENT_PART)[0]} in ${Math.round(stock * 10) / 10} mm stock, but the whole part is only ${Math.round(got[2] * 10) / 10} mm thick, so it is flat: the second leg does not stand up. `
+        + "Build the legs at right angles: one flat leg on the base plane and the other standing up from its edge (sketched on a side or front plane, or a kitBox whose height is the leg length), joined along the bend.";
+    }
+  }
+  const check = sizesToCheck(prompt, want);
+  if (sizesFit(check, got)) return null;
   const fmt = value => String(Math.round(value * 10) / 10);
-  return `The request asks for ${want.map(fmt).join(" x ")} mm overall, but the part is ${got.slice(0, want.length).map(fmt).join(" x ")} mm. `
+  return `The request asks for ${check.map(fmt).join(" x ")} mm overall, but the part is ${got.map(fmt).join(" x ")} mm. `
     + "Set the parameter defaults to the requested sizes (convert mm to the dialog's units) instead of the worked example's sizes.";
 }
 
@@ -7775,6 +7896,10 @@ function designIssueFeedback(prompt, strict, brief = "") {
   }
   const overallIssue = statedOverallFeedback(prompt, build);
   if (overallIssue) issues.unshift(overallIssue);
+  const holeSizeIssue = holeRadiusFeedback(prompt, strict.code);
+  if (holeSizeIssue) issues.unshift(holeSizeIssue);
+  const solidTube = solidTubeFeedback(prompt, build);
+  if (solidTube) issues.unshift(solidTube);
   const sizeIssue = overallIssue ? null : sizeMismatchFeedback(brief, build);
   if (sizeIssue) issues.push(sizeIssue);
   const heightIssue = statedHeightFeedback(prompt, build);
@@ -7793,7 +7918,7 @@ function designIssueFeedback(prompt, strict, brief = "") {
   }
   // Holes, a grille, vents: asked for, but nothing is removed anywhere (cylinders were added as
   // pegs instead of cut, or left out).
-  if (OPENING_WORDS.test(prompt) && !/SUBTRACTION|\bkitCut\s*\(|qSketchRegion\s*\([^;]*,\s*true\s*\)|\bopHole\s*\(|\bopShell\s*\(/.test(stripPartKit(strict.code))) {
+  if (OPENING_WORDS.test(partWordsOnly(prompt)) && !/SUBTRACTION|\bkitCut\s*\(|qSketchRegion\s*\([^;]*,\s*true\s*\)|\bopHole\s*\(|\bopShell\s*\(/.test(stripPartKit(strict.code))) {
     issues.push("The request asks for holes or openings, but the code never cuts anything out (no kitCut, opBoolean SUBTRACTION or sketch with inner loops), "
       + "so they are missing or were added as solid pegs. Make each hole a cutter body (kitCylinder / kitBox) longer than the wall it goes through, "
       + "then remove the cutters from the main body: kitCut(context, id + \"holes\", id + \"main\", [id + \"hole1\", ...]).");
@@ -7804,7 +7929,7 @@ function designIssueFeedback(prompt, strict, brief = "") {
   const roundFaces = build.metrics?.cylinder_faces;
   if (holeCount && Number.isFinite(roundFaces) && roundFaces < holeCount) {
     issues.push(`The request asks for ${holeCount} holes, but the part has only ${roundFaces} round faces, so some holes are missing. `
-      + `Make all ${holeCount} cutters (a for loop of kitCylinder cutters, each longer than the wall) and remove them in one kitCut.`);
+      + `Make all ${holeCount} cutters (a for loop of kitCylinder cutters, each longer than the wall) and remove them in one kitCut.${holePlacementHint(prompt)}`);
   }
   // The usual cause with the part kit: a center height passed where kitBox/kitCylinder expect
   // the BOTTOM z (a TV's bezel and screen ended up inside its body, the port hole below it).
@@ -8720,7 +8845,7 @@ async function runGenerateTestFixLoop(prompt, dims, learningContext, retrieval, 
       if (strict.ok && candidate.designIssue && iteration < MAX_ITERATIONS - 1) {
         priorIssues = [{ message: candidate.designIssue }];
         console.log(`[AI] GTF iteration ${iteration + 1}/${MAX_ITERATIONS}: builds, but ${candidate.designIssue.slice(0, 120)}`);
-        reportProgress(`Found a problem: ${candidate.designIssue.slice(0, 110)}`);
+        reportProgress(`Found a problem: ${candidate.designIssue.slice(0, 900)}`);
         await new Promise(resolve => setTimeout(resolve, 300));
         continue;
       }
@@ -8756,7 +8881,7 @@ async function runGenerateTestFixLoop(prompt, dims, learningContext, retrieval, 
             `// ISSUES:\n${priorIssues.map(issue => `//   ${String(issue.message || "").replace(/\s+/g, " ")}`).join("\n")}\n\n${strict.code || ""}`);
         } catch { /* diagnostics only */ }
       }
-      reportProgress(`Found a problem: ${String(priorIssues[0]?.message || "").replace(/\s+/g, " ").slice(0, 140)}`);
+      reportProgress(`Found a problem: ${String(priorIssues[0]?.message || "").replace(/\s+/g, " ").slice(0, 900)}`);
       for (const issue of priorIssues.slice(0, 3)) {
         console.log(`[AI]   issue: ${String(issue.message || "").slice(0, 180)}`);
       }
@@ -8929,7 +9054,11 @@ async function generateFeatureScriptCore(prompt, options = {}) {
   if (primitive) {
     const code = buildFeatureScript(primitive);
     const build = await localBuildFeatureScript(code);
-    if (build.ok !== false) {
+    // The plate template has one hole: "four 6 mm holes" went out with one (shown as a success).
+    const holesWanted = requestedHoleCount(prompt);
+    const holesShort = holesWanted && Number.isFinite(build.metrics?.cylinder_faces) && build.metrics.cylinder_faces < holesWanted;
+    if (holesShort) console.log(`[AI] Shape template has ${build.metrics.cylinder_faces} round faces for ${holesWanted} holes; using the normal path`);
+    if (build.ok !== false && !holesShort) {
       console.log(`[AI] Plain ${primitive.shape.toLowerCase()} from the template`);
       reportProgress(`Building a ${primitive.featureLabel.toLowerCase()} from the shape template`);
       return {
@@ -8945,7 +9074,7 @@ async function generateFeatureScriptCore(prompt, options = {}) {
         orchestration: { status: "completed", completionLevel: "full", failedPass: null, passes: { fallback: { used: `shape_template:${primitive.shape}` } }, warnings: [], omissions: [] },
       };
     }
-    console.warn(`[AI] Shape template for ${primitive.shape} did not build (${build.error}); using the normal path`);
+    if (!holesShort) console.warn(`[AI] Shape template for ${primitive.shape} did not build (${build.error}); using the normal path`);
   }
 
   // A prompt that simply names a standard part (hex nut, pipe flange, pillow block, chair, ...)

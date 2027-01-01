@@ -43,6 +43,16 @@
   @keyframes spin { to { transform: rotate(360deg); } }
   ol.steps { margin: 6px 0 0; padding-left: 18px; color: var(--muted); }
   ol.steps li.active { color: var(--ink); font-weight: 600; }
+  ol.steps li { cursor: default; }
+  ol.steps li .t { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  ol.steps li.long { cursor: pointer; }
+  ol.steps li.long .t::after { content: ""; }
+  ol.steps li.open .t { display: block; }
+  ol.steps li .more { color: var(--blue); font-size: 11px; font-weight: 600; }
+  ol.steps li.problem { color: var(--warn); }
+  .linkish { background: none; border: 0; padding: 0; margin-top: 6px; color: var(--blue); font-size: 12px; font-weight: 600; cursor: pointer; }
+  .explain { margin: 8px 0 0; color: var(--ink); white-space: pre-wrap; }
+  .explain-label { font-weight: 600; margin-top: 10px; }
   .status { padding: 9px 11px; border-radius: 8px; white-space: pre-wrap; margin-bottom: 10px; background: var(--soft); }
   .status.ok { background: var(--green-soft); color: var(--green); }
   .status.warn { background: var(--warn-soft); color: var(--warn); }
@@ -92,6 +102,7 @@
       <div class="grow">
         <div id="progress-text">Making your part...</div>
         <ol class="steps" id="steps"></ol>
+        <button class="linkish" id="steps-toggle" type="button" hidden>Show all steps</button>
       </div>
     </div>
   </div>
@@ -108,6 +119,15 @@
       <li>Back in the Part Studio, the feature is at the right end of the toolbar.</li>
     </ol>
     <div class="hint" id="insert-hint" hidden>"Add to this Part Studio" asks you to sign in to Onshape the first time.</div>
+    <details id="explain-box" hidden>
+      <summary>How the AI made it</summary>
+      <div class="explain-label" id="explain-label">What it did</div>
+      <p class="explain" id="explain-text"></p>
+      <div class="explain-label" id="notes-label" hidden>Notes</div>
+      <ol class="steps" id="notes"></ol>
+      <div class="explain-label">Every step</div>
+      <ol class="steps" id="all-steps"></ol>
+    </details>
     <details id="code-box" hidden>
       <summary>Show the FeatureScript</summary>
       <pre id="code"></pre>
@@ -132,6 +152,12 @@
   let configured = false;
   let session = []; // [{prompt, code, featureName, featureLabel}] for follow-up edits
   let last = null;
+
+  // Usage counts for the site's stats page (no prompt or account details are sent).
+  const countUsage = kind => {
+    try { fetch('/usage', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind, page: 'onshape' }), keepalive: true }).catch(() => {}); } catch { /* never in the way */ }
+  };
+  countUsage('visit');
 
   // Onshape sends nothing until the panel says hello; keepAlive stops it timing out.
   if (inOnshape) {
@@ -170,27 +196,78 @@
     chip.onclick = () => { $('prompt').value = chip.textContent; $('prompt').focus(); };
   });
 
+  // One step line: two lines shown, a click opens the whole text (the problem the test build
+  // found is often longer). Opened steps stay open while new ones arrive.
+  const openSteps = new Set();
+  function stepItem(step, active) {
+    const li = document.createElement('li');
+    const t = document.createElement('span');
+    t.className = 't';
+    t.textContent = step;
+    li.append(t);
+    if (/^Found a problem|^Fixing/.test(step)) li.classList.add('problem');
+    if (active) li.classList.add('active');
+    if (step.length > 110) {
+      const more = document.createElement('span');
+      more.className = 'more';
+      li.classList.add('long');
+      const sync = () => { const open = openSteps.has(step); li.classList.toggle('open', open); more.textContent = open ? ' less' : ' more'; };
+      li.append(more);
+      sync();
+      li.onclick = () => { if (openSteps.has(step)) openSteps.delete(step); else openSteps.add(step); sync(); };
+    }
+    return li;
+  }
+
+  let lastSteps = [];
   function watch(progressId) {
     const list = $('steps');
+    const toggle = $('steps-toggle');
+    let showAll = false;
     list.replaceChildren();
+    toggle.hidden = true;
+    lastSteps = [];
     $('progress-card').hidden = false;
     let stopped = false;
+    const render = () => {
+      const shown = showAll ? lastSteps : lastSteps.slice(-5);
+      list.replaceChildren(...shown.map((step, i) => stepItem(step, i === shown.length - 1)));
+      toggle.hidden = lastSteps.length <= 5;
+      toggle.textContent = showAll ? 'Show fewer steps' : `Show all ${lastSteps.length} steps`;
+    };
+    toggle.onclick = () => { showAll = !showAll; render(); };
     const poll = async () => {
       if (stopped) return;
       try {
         const p = await (await fetch(`/progress/${progressId}`)).json();
         const steps = (p.steps || []).filter(step => step !== 'Done');
-        list.replaceChildren(...steps.slice(-5).map((step, i, all) => {
-          const li = document.createElement('li');
-          li.textContent = step;
-          if (i === all.length - 1) li.className = 'active';
-          return li;
-        }));
+        if (steps.join('\n') !== lastSteps.join('\n')) { lastSteps = steps; render(); }
       } catch { /* next poll */ }
       if (!stopped) setTimeout(poll, 1500);
     };
     poll();
-    return () => { stopped = true; $('progress-card').hidden = true; };
+    return async () => {
+      stopped = true;
+      try {
+        const p = await (await fetch(`/progress/${progressId}`)).json();
+        lastSteps = (p.steps || []).filter(step => step !== 'Done');
+      } catch { /* keep what was shown */ }
+      $('progress-card').hidden = true;
+    };
+  }
+
+  // The AI's own explanation, the notes on the result and every step, in the result card.
+  function showExplanation(data) {
+    const thinking = String(data?.thinking || '').trim();
+    $('explain-text').textContent = thinking;
+    $('explain-text').hidden = !thinking;
+    $('explain-label').hidden = !thinking;
+    const notes = (data?.warnings || []).filter(Boolean);
+    $('notes').replaceChildren(...notes.map(note => stepItem(note, false)));
+    $('notes-label').hidden = !notes.length;
+    $('all-steps').replaceChildren(...lastSteps.map(step => stepItem(step, false)));
+    $('explain-box').hidden = !(thinking || notes.length || lastSteps.length);
+    $('explain-box').open = false;
   }
 
   // The /generate answer, or the copy the server keeps under the progress id when the
@@ -215,11 +292,12 @@
     const prompt = $('prompt').value.trim();
     if (!prompt) { $('prompt').focus(); return; }
     const progressId = `o${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
-    const body = session.length ? { prompt, history: session.slice(-4), progressId } : { prompt, progressId };
+    const body = session.length ? { prompt, history: session.slice(-4), progressId, source: 'onshape' } : { prompt, progressId, source: 'onshape' };
     $('generate-btn').disabled = true;
     $('generate-btn').textContent = 'Generating...';
     $('result-card').hidden = true;
     const stop = watch(progressId);
+    let stopped = false;
     try {
       const { ok, data } = await answerFor(fetch('/generate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }), progressId);
       if (!ok || !data.code) throw new Error(data.error || 'Could not make a part that builds. Try again, or describe it in more detail.');
@@ -234,15 +312,20 @@
       $('prompt-label').textContent = 'Change it, or describe a new part';
       $('prompt').placeholder = 'e.g. "make it 20 mm taller" or "add two more holes"';
       const caution = (data.warnings || []).find(w => /^(Check this part|This part leaves out|The AI's attempts kept|The AI's own design)/.test(w));
+      await stop();
+      stopped = true;
       setStatus(`Made "${data.featureLabel}".${caution ? `\n${caution}` : ''}`, caution ? 'warn' : 'ok');
+      showExplanation(data);
       showActions();
       // Already signed in: add it right away, as before.
       if (configured && !readOnly && onshape.grant() && destination()) await insert();
     } catch (err) {
+      if (!stopped) { await stop(); stopped = true; }
       setStatus(err.message, 'bad');
+      showExplanation({ warnings: [] });
       showActions();
     } finally {
-      stop();
+      if (!stopped) stop();
       $('generate-btn').disabled = false;
       $('generate-btn').textContent = 'Generate';
     }
@@ -250,6 +333,7 @@
 
   async function copyCode() {
     if (!last?.code) return;
+    countUsage('copy');
     const done = () => { $('copy-btn').textContent = 'Copied'; setTimeout(() => { $('copy-btn').textContent = 'Copy code'; }, 2000); };
     try {
       await navigator.clipboard.writeText(last.code);
@@ -283,6 +367,7 @@
     try {
       const data = await onshape.insert({ code: last.code, name: last.featureLabel, target: where });
       setStatus(`${head}\n${data.message}`, data.ok ? 'ok' : 'bad');
+      if (data.ok) countUsage('add_to_onshape');
     } catch (err) {
       setStatus(`${head}\n${err.message} You can still copy the code.`, 'bad');
     } finally {
@@ -297,7 +382,7 @@
   $('insert-btn').onclick = insert;
   $('new-btn').onclick = () => {
     session = []; last = null;
-    $('new-btn').hidden = true; $('result-card').hidden = true; $('code-box').hidden = true;
+    $('new-btn').hidden = true; $('result-card').hidden = true; $('code-box').hidden = true; $('explain-box').hidden = true;
     $('prompt-label').textContent = 'What should it make?';
     $('prompt').placeholder = 'Describe a new part';
     setStatus(''); showActions(); $('prompt').focus();

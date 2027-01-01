@@ -142,11 +142,21 @@ Specific beats vague, every time.
 
 | Instead of | Try |
 | --- | --- |
-| a bracket | an L bracket, 60 x 40 x 5 mm, with 4 countersunk mounting holes and a filleted inner corner |
+| a flange | a pipe flange, 120 mm across, 12 mm thick, six 10 mm holes on a 90 mm circle, 40 mm bore |
 | a gear | a spur gear with 24 teeth, module 2, 10 mm thick, with an 8 mm bore and a keyway |
 | a wheel | a wheel 200 mm across with 6 spokes, a hub and a 12 mm axle hole |
 
 Give sizes with units, count things ("6 bolt holes", not "some"), name the features you want (holes, fillets, a lip, a handle) and say how pieces attach ("the handle joins the side of the mug").
+
+### How many people use it
+
+The site counts page visits, parts made (signed in or not), failed attempts, copied code and parts added to Onshape, on the website and in the Onshape panel. It stores no prompts, IP addresses or accounts for this: a visitor is a one-way hash that changes every day. To turn the page on:
+
+1. In Supabase, open the SQL editor and run [supabase/migrations/20261231120000_usage_events.sql](supabase/migrations/20261231120000_usage_events.sql) once.
+2. On Render, add an environment variable `STATS_KEY` set to any long random text.
+3. Open `https://<your site>/stats?key=<that text>` (or `/stats.json` for the numbers).
+
+Before step 1 the page still works, but it only counts since the server last started, plus the parts already saved in the `generations` table. Only the hosted site saves counts, so test runs on your own computer don't show up as users.
 
 ## More details
 

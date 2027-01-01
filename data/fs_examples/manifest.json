@@ -1798,6 +1798,61 @@
         "fCylinder"
       ],
       "lesson": "Dimensioned L profile extruded along X, fillets on the straight edges before the gussets, gusset triangles sunk 0.2 mm into both plates, then every hole and counterbore as fCylinder cutters removed in one opBoolean."
+    },
+    {
+      "file": "ring_binder_open.fs",
+      "title": "Open Ring Binder",
+      "keywords": [
+        "binder",
+        "ring binder",
+        "3-ring binder",
+        "three ring binder",
+        "3 ring binder",
+        "open binder",
+        "opened binder",
+        "binder rings",
+        "folder with rings",
+        "open folder",
+        "opened folder",
+        "v-shaped folder",
+        "v shaped folder",
+        "file folder",
+        "portfolio folder",
+        "hole punched paper",
+        "hole-punched paper"
+      ],
+      "operations": [
+        "skPolyline",
+        "extrude",
+        "fCuboid",
+        "opRevolve",
+        "boolean"
+      ],
+      "lesson": "A folded V profile (cover, spine, cover, with the inner edge offset one board thickness) extruded along the spine makes both covers and the spine one piece; binder rings are tori revolved about an axis along the spine, standing across it, sunk one wire thickness into a mechanism plate so everything unions into one solid."
+    },
+    {
+      "file": "hardcover_book.fs",
+      "title": "Hardcover Book",
+      "keywords": [
+        "book",
+        "hardcover book",
+        "hardback book",
+        "closed book",
+        "detailed book",
+        "novel",
+        "textbook",
+        "hardcover",
+        "book with spine",
+        "paperback book"
+      ],
+      "operations": [
+        "skLineSegment",
+        "skArc",
+        "extrude",
+        "fCuboid",
+        "boolean"
+      ],
+      "lesson": "The covers and the spine are one U-shaped board (a U profile with rounded outer spine corners, extruded along the book's height) wrapped around a page block that touches both covers and the spine, so the book has a real back side and is one solid."
     }
   ]
 }
