@@ -28,12 +28,10 @@ export const hardcoverBook = defineFeature(function(context is Context, id is Id
         var H = definition.height;
         var W = definition.width;
         var T = definition.thickness;
-        var b = definition.board;
         var o = definition.overhang;
-        if (2 * b >= T)
-        {
-            throw regenError("The covers are thicker than the whole book", ["board", "thickness"]);
-        }
+        // Each cover board takes at most a quarter of the closed thickness, so a thin book with
+        // the default boards (0.2 in thick, 0.1 in boards) still keeps a page block between them.
+        var b = min(definition.board, T / 4);
 
         // 1) Covers and spine: a U profile across the book (Y = spine to fore edge, Z = up),
         // spine on the left, opening toward the fore edge, extruded along X (the book's height).

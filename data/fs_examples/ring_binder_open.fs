@@ -44,14 +44,15 @@ export const openRingBinder = defineFeature(function(context is Context, id is I
         var w = definition.wireDiameter;
         var n = definition.ringCount;
 
-        if (n > 0 && (n - 1) * definition.ringSpacing + definition.ringDiameter + 2 * w > definition.length)
-        {
-            throw regenError("The rings do not fit along the spine: shorten the ring spacing or use fewer rings", ["ringSpacing", "ringCount"]);
-        }
-        if (n > 0 && definition.mechWidth > S)
-        {
-            throw regenError("The mechanism is wider than the spine", ["mechWidth"]);
-        }
+        // Keep only as many rings as fit along the spine (a short binder with the standard
+        // 4.25 in spacing gets one ring; one too short for even a single ring becomes a plain
+        // folder), and keep the mechanism no wider than the spine.
+        var ringSpan = definition.ringDiameter + 2 * w;
+        if (ringSpan > L)
+            n = 0;
+        else
+            n = min(n, floor((L - ringSpan) / definition.ringSpacing + 1e-9) + 1);
+        var mechWidth = min(definition.mechWidth, S);
 
         // 1) Spine and both covers: one folded profile in the YZ plane (across the binder),
         // extruded along X (the spine's length). Bottom edge: cover, spine, cover; the top edge is
@@ -85,8 +86,8 @@ export const openRingBinder = defineFeature(function(context is Context, id is I
         if (n > 0)
         {
         fCuboid(context, id + "mech", {
-            "corner1" : vector(-((n - 1) * definition.ringSpacing + definition.ringDiameter + 4 * w) / 2, -definition.mechWidth / 2, t - 1 * mm),
-            "corner2" : vector(((n - 1) * definition.ringSpacing + definition.ringDiameter + 4 * w) / 2, definition.mechWidth / 2, t + definition.mechHeight)
+            "corner1" : vector(-((n - 1) * definition.ringSpacing + definition.ringDiameter + 4 * w) / 2, -mechWidth / 2, t - 1 * mm),
+            "corner2" : vector(((n - 1) * definition.ringSpacing + definition.ringDiameter + 4 * w) / 2, mechWidth / 2, t + definition.mechHeight)
         });
         parts = append(parts, qCreatedBy(id + "mech", EntityType.BODY));
         }

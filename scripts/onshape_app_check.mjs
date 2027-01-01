@@ -12,10 +12,10 @@ const check = (name, ok, detail = "") => {
 };
 
 // Grants: only this server can read them, and a changed byte is refused.
-const tokens = { access: "a1", refresh: "r1", expires: Date.now() + 3600_000 };
+const tokens = { access: "test-access-token-a1", refresh: "test-refresh-token-r1", expires: Date.now() + 3600_000 };
 const sealed = app.sealGrant(tokens);
 check("a sealed grant opens to the same tokens", JSON.stringify(app.openGrant(sealed)) === JSON.stringify(tokens));
-check("the grant does not show the tokens", !sealed.includes("r1") && !Buffer.from(sealed, "base64url").toString("latin1").includes('"refresh"'));
+check("the grant does not show the tokens", !sealed.includes("test-refresh-token-r1") && !Buffer.from(sealed, "base64url").toString("latin1").includes('"refresh"'));
 const tampered = sealed.slice(0, -2) + (sealed.endsWith("A") ? "BB" : "AA");
 check("a changed grant is refused", app.openGrant(tampered) === null);
 check("garbage is refused", app.openGrant("not-a-grant") === null && app.openGrant("") === null);

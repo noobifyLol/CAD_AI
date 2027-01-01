@@ -14,6 +14,7 @@ import { datasetReferenceBlock } from "./datasetReferences.js";
 import { benchcadPart } from "./benchcadParts.js";
 import { headNoun, libraryInfo } from "./deepcadLibrary.js";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { throughHoleVolumeFeedback } from "./holeVolumeCheck.js";
 
 // Live progress for the page: server.js runs a request inside progressContext with a
 // callback, and reportProgress() calls it from anywhere in the pipeline.
@@ -7927,6 +7928,10 @@ function designIssueFeedback(prompt, strict, brief = "") {
   // fillets only add more, so a shortfall is certain).
   const holeCount = requestedHoleCount(prompt);
   const roundFaces = build.metrics?.cylinder_faces;
+  // Round faces are there, but the holes stop partway (the Dec 31 plate's holes were cut 1.3 mm
+  // into a 5 mm plate, so the count check passed).
+  const throughIssue = throughHoleVolumeFeedback(prompt, build);
+  if (throughIssue) issues.unshift(throughIssue);
   if (holeCount && Number.isFinite(roundFaces) && roundFaces < holeCount) {
     issues.push(`The request asks for ${holeCount} holes, but the part has only ${roundFaces} round faces, so some holes are missing. `
       + `Make all ${holeCount} cutters (a for loop of kitCylinder cutters, each longer than the wall) and remove them in one kitCut.${holePlacementHint(prompt)}`);
