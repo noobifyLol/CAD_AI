@@ -1025,10 +1025,27 @@ function authInit() {
 }
 
 function getAuthToken() { return localStorage.getItem('cad_token') || null; }
+// A random id this browser keeps, so the usage counts see one person however often the page is
+// reloaded (the server stores only a hash of it). The site owner's browser is marked by opening
+// the private stats page, and is then left out of the counts.
+function visitorHeaders() {
+  const headers = {};
+  try {
+    let id = localStorage.getItem('cadai-visitor');
+    if (!/^[A-Za-z0-9_-]{16,64}$/.test(id || '')) {
+      id = (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`).replace(/[^A-Za-z0-9]/g, '');
+      localStorage.setItem('cadai-visitor', id);
+    }
+    headers['X-CadAi-Visitor'] = id;
+    if (localStorage.getItem('cadai-owner') === '1') headers['X-CadAi-Owner'] = '1';
+  } catch { /* storage blocked: counted as not from a browser */ }
+  return headers;
+}
+
 function getAuthHeaders() {
   const t = getAuthToken();
-  return t ? { 'Content-Type': 'application/json', 'Authorization': `Bearer ${t}` }
-           : { 'Content-Type': 'application/json' };
+  const base = { 'Content-Type': 'application/json', ...visitorHeaders() };
+  return t ? { ...base, 'Authorization': `Bearer ${t}` } : base;
 }
 
 function updateUserBar(username) {

@@ -150,13 +150,18 @@ Give sizes with units, count things ("6 bolt holes", not "some"), name the featu
 
 ### How many people use it
 
-The site counts page visits, parts made (signed in or not), failed attempts, copied code and parts added to Onshape, on the website and in the Onshape panel. It stores no prompts, IP addresses or accounts for this: a visitor is a one-way hash that changes every day. To turn the page on:
+The site counts people, not page loads, so the numbers hold up when someone else checks them:
 
-1. In Supabase, open the SQL editor and run [supabase/migrations/20261231120000_usage_events.sql](supabase/migrations/20261231120000_usage_events.sql) once.
-2. On Render, add an environment variable `STATS_KEY` set to any long random text.
-3. Open `https://<your site>/stats?key=<that text>` (or `/stats.json` for the numbers).
+- **Unique people.** Each browser keeps a random id, so reloading or coming back the next day is still one person. The page also shows people who made a part, people who came back on another day, and signed-in accounts.
+- **Left out:** my own use (any browser that has opened the private stats page, and every network it used in the period), bots and scripts, and calls that did not come from the site or the Onshape panel. Test runs on a computer are never saved.
+- **Nothing identifying is stored:** the person, network and account are one-way hashes made with a secret, and no prompt or IP address is kept.
 
-Before step 1 the page still works, but it only counts since the server last started, plus the parts already saved in the `generations` table. Only the hosted site saves counts, so test runs on your own computer don't show up as users.
+To turn it on:
+
+1. In Supabase, open the SQL editor and run [supabase/migrations/20261231120000_usage_events.sql](supabase/migrations/20261231120000_usage_events.sql) and then [supabase/migrations/20270101120000_usage_people.sql](supabase/migrations/20270101120000_usage_people.sql), once each.
+2. On Render, add `STATS_KEY` (the password for the private page) and `STATS_SALT` (the secret for the hashes; set it once and never change it, or everyone is counted again as new), both long random text.
+3. Open `https://<your site>/stats?key=<STATS_KEY>` on every browser you use, so your own use is left out. `/stats.json` gives the numbers.
+4. Optional: set `STATS_PUBLIC=true` to publish `https://<your site>/usage-report`, a page with only the counts and how they are made, for anyone who wants to check them (for example a link on a resume). `/usage-report.json` gives the same numbers.
 
 ## More details
 

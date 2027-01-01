@@ -1,7 +1,7 @@
 import "dotenv/config";
 import express from "express";
 import { createClient } from "@supabase/supabase-js";
-import { recordUsage, usageStats, usageStatsHtml } from "./usage.js";
+import { recordUsage, usageStats, usageStatsHtml, publicUsageHtml } from "./usage.js";
 import {
   analyzeImage,
   analyzeImages,
@@ -339,10 +339,26 @@ app.get(["/stats", "/stats.json"], async (req, res) => {
   if (!key) return res.status(404).type("text").send("Usage stats are off. Set STATS_KEY on the server to turn them on, then open /stats?key=<that value>.");
   if (String(req.query.key || req.get("x-stats-key") || "") !== key) return res.status(403).type("text").send("Wrong or missing key.");
   const days = Math.max(1, Math.min(366, Number(req.query.days) || 30));
+  // Opening this page is the owner: this network is left out of the counts from now on.
+  await recordUsage(supabase, req, { kind: "visit", page: "site", signedIn: false, owner: true });
   const stats = await usageStats(supabase, days);
   res.set("Cache-Control", "no-store");
   if (req.path.endsWith(".json")) return res.json(stats);
-  res.type("html").send(usageStatsHtml(stats));
+  res.type("html").send(usageStatsHtml(stats, { publicOn: process.env.STATS_PUBLIC === "true" }));
+});
+
+// The public usage report (/usage-report), for anyone checking the numbers: only the counts and
+// how they are made, no key needed. Off unless STATS_PUBLIC=true. Cached for 5 minutes.
+let publicReport = null;
+app.get(["/usage-report", "/usage-report.json"], async (req, res) => {
+  if (process.env.STATS_PUBLIC !== "true") return res.status(404).type("text").send("The usage report is not public.");
+  if (!publicReport || Date.now() - publicReport.at > 5 * 60 * 1000) {
+    publicReport = { at: Date.now(), stats: await usageStats(supabase, 30, { withSavedParts: false }) };
+  }
+  const { savedPartsByDay, note, ...stats } = publicReport.stats;
+  res.set("Cache-Control", "public, max-age=300");
+  if (req.path.endsWith(".json")) return res.json(stats);
+  res.type("html").send(publicUsageHtml(stats));
 });
 
 app.post("/generate", async (req, res) => {

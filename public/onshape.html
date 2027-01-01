@@ -153,9 +153,23 @@
   let session = []; // [{prompt, code, featureName, featureLabel}] for follow-up edits
   let last = null;
 
-  // Usage counts for the site's stats page (no prompt or account details are sent).
+  // Usage counts for the site's stats page (no prompt or account details are sent). A random id
+  // kept in this panel means reopening it is still one person; only a hash of it is stored.
+  const jsonHeaders = () => {
+    const headers = { 'Content-Type': 'application/json' };
+    try {
+      let id = localStorage.getItem('cadai-visitor');
+      if (!/^[A-Za-z0-9_-]{16,64}$/.test(id || '')) {
+        id = (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`).replace(/[^A-Za-z0-9]/g, '');
+        localStorage.setItem('cadai-visitor', id);
+      }
+      headers['X-CadAi-Visitor'] = id;
+      if (localStorage.getItem('cadai-owner') === '1') headers['X-CadAi-Owner'] = '1';
+    } catch { /* storage blocked */ }
+    return headers;
+  };
   const countUsage = kind => {
-    try { fetch('/usage', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind, page: 'onshape' }), keepalive: true }).catch(() => {}); } catch { /* never in the way */ }
+    try { fetch('/usage', { method: 'POST', headers: jsonHeaders(), body: JSON.stringify({ kind, page: 'onshape' }), keepalive: true }).catch(() => {}); } catch { /* never in the way */ }
   };
   countUsage('visit');
 
@@ -299,7 +313,7 @@
     const stop = watch(progressId);
     let stopped = false;
     try {
-      const { ok, data } = await answerFor(fetch('/generate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }), progressId);
+      const { ok, data } = await answerFor(fetch('/generate', { method: 'POST', headers: jsonHeaders(), body: JSON.stringify(body) }), progressId);
       if (!ok || !data.code) throw new Error(data.error || 'Could not make a part that builds. Try again, or describe it in more detail.');
       last = data;
       if (!String(data.generationMode || '').startsWith('edit')) session = [];
